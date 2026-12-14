@@ -317,7 +317,7 @@ commit sans autorisation.
 | Jalon | État | Notes |
 | --- | --- | --- |
 | J0 (socle cœur/backend) | **Terminé, validé** | 447/447 assertions, checksums VTK inchangés (Julia 1.13.4, Bcube 0.5.0 registry). Voir §6.0. |
-| J1 (HDF5Ext + JLD2Ext) | En cours | HDF5Ext fonctionnel (lecture + écriture) ; JLD2Ext charge mais `child_match` manquant côté JLD2 (backend non testé). Reste : CI par extension, docstrings, branchement Bcube `dev/juliac-trimming-mesh`. |
+| J1 (HDF5Ext + JLD2Ext) | **Terminé, validé** | 447/447 assertions (Julia 1.13.4, Bcube 0.5.0 registry), checksums VTK inchangés ; CI par backend (`core`, `test` = HDF5Ext, `jld2`) ; docstrings complètes ; smoke test JLD2 (`test/jld2/`) à 3 pass + 1 broken marqué. Bcube reste sur 0.5.0 jusqu'à J2 (décision utilisateur). |
 | J2 (StaticHDF5Ext) | À faire | — |
 | J3 (compilé lecture) | À faire | — |
 | J4 (compilé écriture) | À faire | — |
@@ -355,9 +355,11 @@ Réalisé, et choix d'implémentation retenus (validés par revue utilisateur) :
 
 Points d'attention pour la suite (issus de J0) :
 
-- L'extension JLD2 est fonctionnelle au chargement mais son backend de lecture
-  n'appelle un `child_match` non défini (code legacy non testé, hors suite).
-  À traiter si/quand JLD2 entre dans le périmètre.
+- L'extension JLD2 est fonctionnelle au chargement ; son lecteur legacy
+  (hors suite) a été réparé en J1 (`child_match` défini dans l'extension,
+  `domainNames` fantôme retiré) mais reste non testé de bout en bout : écrire
+  une fixture JLD2 CGNS-like demande des attributs sur des groupes, ce que
+  JLD2 n'expose pas publiquement. Voir §6 J1.
 - `__init__` de HDF5Ext fait `Base.get_extension(BcubeCGNS,
   :BcubeCGNSStaticHDF5Ext)` : inoffensif tant que l'extension StaticHDF5
   n'existe pas (renvoie `nothing`).
@@ -371,19 +373,29 @@ Points d'attention pour la suite (issus de J0) :
 
 Objectif : parité fonctionnelle avec l'existant, dépendances faibles.
 
-**État** : l'essentiel est déjà réalisé en même temps que J0 (le découpage
-cœur/backend et les deux extensions ont été livrés ensemble). Reste à faire
-pour clôturer J1 :
+**État** : terminé. Tout le périmètre de J1 est livré :
 
-- [ ] Brancher `Bcube` sur `dev/juliac-trimming-mesh` (réponse 16) et réaligner
-      les ~36 tests cassés par les changements d'API Bcube (voir §6.0) — ou
-      décider de garder 0.5.0 jusqu'à J3. **Décision à prendre avec
-      l'utilisateur.**
-- [ ] CI : job séparé par extension (HDF5Ext, JLD2Ext), réponse 11.
-- [ ] Compléter/réviser les docstrings dans les extensions (réponse 12).
-- [ ] Optionnel (backend JLD2 hors suite) : définir `child_match` pour JLD2 ou
-      retirer le code legacy de `jld2_read.jl` qui l'utilise.
-- [ ] Validation : suite complète = 447/447, checksums VTK inchangés.
+- [x] Décision Bcube : **rester sur 0.5.0 registry jusqu'à J2** (choix de
+      l'utilisateur). La bascule vers `dev/juliac-trimming-mesh` (réponse 16) et
+      le réalignement des ~36 tests cassés par les changements d'API Bcube se
+      feront donc **en J2/J3**, pas en J1.
+- [x] CI : un job par backend : `core` (cœur sans backend + garde-fou « pas de
+      `using HDF5`/`JLD2` dans `src/` »), `test` (matrice `backend: [HDF5Ext]`,
+      exécute `Pkg.test()`), `jld2` (`test/jld2/`, environnement sans HDF5).
+- [x] Docstrings : une par fonction dans les deux extensions (contrat, helpers
+      JLD2, stub d'écriture).
+- [x] JLD2 : `child_match` défini dans l'extension (forme positionnelle + garde
+      `nothing` dans `jld2_get_child`) et `domainNames` fantôme retiré de
+      `jld2_read.jl` ; smoke test `test/jld2/runtests.jl` (3 pass, 1 broken
+      marqué : writer stub non atteignable par dispatch).
+- [x] Validation : suite complète = 447/447, checksums VTK inchangés.
+
+Reste explicitement hors J1 (vers J2) :
+
+- Le lecteur JLD2 reste du code legacy non testé de bout en bout : générer une
+  fixture JLD2 CGNS-like demande d'écrire des attributs sur des groupes, ce que
+  JLD2 n'expose pas publiquement. À traiter si/quand JLD2 entre au périmètre.
+- Les tests backend StaticHDF5 (`test/static_hdf5/`) arrivent avec J2.
 
 Déjà fait :
 

@@ -14,14 +14,52 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
 
-# Only trigger the job when `draft` label is not assigned to the PR
 jobs:
+  # Backend-independent checks: the core module must load and precompile
+  # without any HDF5/JLD2 backend (plan decision #14). This is the job that
+  # would fail first if a `using HDF5`/`using JLD2` crept back into `src/`.
+  core:
+    name: Core (no backend)
+    runs-on: ubuntu-latest
+    if: contains(github.event.pull_request.labels.*.name, 'draft') == false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - uses: julia-actions/setup-julia@latest
+        with:
+          version: '1.13'
+      - uses: julia-actions/cache@v2
+      - uses: julia-actions/julia-buildpkg@latest
+      - name: Load the core without a backend
+        run: |
+          julia --project=. -e '
+            using BcubeCGNS
+            const ext = :BcubeCGNSHDF5Ext
+            @assert Base.get_extension(BcubeCGNS, ext) === nothing
+            println("core loaded without backend")'
+      - name: Reject backend imports in the core
+        run: |
+          if grep -rn -E '^\s*(using|import)\s+(HDF5|JLD2)\b' src/; then
+            echo "The core module must not import HDF5 or JLD2; use an extension."
+            exit 1
+          fi
+
+  # Main suite, one job per backend extension (plan decision #11). The matrix
+  # entry `backend` is just the extension suffix, so a new backend only needs a
+  # new entry here. Right now `test/Project.toml` lists HDF5 only, hence a
+  # single entry.
+  #
+  # NOTE: job `name` keeps the historical "Julia <version> - <os> - <arch>"
+  # form so branch protection rules and the Codecov upload are unaffected.
   test:
-    name: Julia ${{ matrix.version }} - ${{ matrix.os }} - ${{ matrix.arch }}
+    name: Julia ${{ matrix.version }} - ${{ matrix.os }} - ${{ matrix.arch }} - ${{ matrix.backend }}
     runs-on: ${{ matrix.os }}
     if: contains(github.event.pull_request.labels.*.name, 'draft') == false
     strategy:
       matrix:
+        backend:
+          - HDF5Ext
         version:
           - '1.13'
         os:
@@ -47,7 +85,10 @@ jobs:
             ${{ runner.os }}-test-
             ${{ runner.os }}-
       - uses: julia-actions/julia-buildpkg@latest
-      - uses: julia-actions/julia-runtest@latest
+      - name: Run the suite
+        run: julia --project=. -e 'using Pkg; Pkg.test()'
+      # `runtests.jl` itself checks are backend-agnostic; the extension under
+      # this job is loaded by `using HDF5` at the top of `test/runtests.jl`.
       - uses: julia-actions/julia-processcoverage@latest
       - name: Upload coverage reports to Codecov
         uses: codecov/codecov-action@v7
@@ -55,3 +96,44 @@ jobs:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
         with:
           file: lcov.info
+
+  # JLD2 backend (BcubeCGNSJLD2Ext). It does not depend on HDF5, so it runs in
+  # its own job with a dedicated project directory: JLD2 and Bcube are the only
+  # deps, and no HDF5 libhdf5 binary is ever loaded (plan §3.2, §9.1).
+  # Reading is legacy code (outside the main suite); writing is a stub
+  # (plan decision #6). This job only checks that the extension loads and that
+  # the backend is wired, so a regression in the wiring is caught.
+  jld2:
+    name: JLD2Ext - ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    if: contains(github.event.pull_request.labels.*.name, 'draft') == false
+    strategy:
+      matrix:
+        os:
+          - ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - uses: julia-actions/setup-julia@latest
+        with:
+          version: '1.13'
+      - uses: julia-actions/cache@v2
+      - name: Create the JLD2 test environment
+        run: |
+          julia --startup-file=no -e '
+            using Pkg
+            Pkg.activate("test/jld2")
+            Pkg.develop(path=".")
+            Pkg.add("JLD2")
+            Pkg.add("Test")'
+      - name: Run the JLD2 smoke tests
+        run: |
+          # `--project=test/jld2` would ignore its own manifest (the project
+          # declares no Julia version/`[deps]` constraints to resolve), so
+          # activate the environment and include the test file explicitly.
+          julia --startup-file=no -e '
+            using Pkg
+            Pkg.activate("test/jld2"; io = devnull)
+            include("test/jld2/runtests.jl")'
+
