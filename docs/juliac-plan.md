@@ -1,0 +1,545 @@
+# Plan de développement : BcubeCGNS compilable avec JuliaC
+
+Statut : plan de travail validé sur le fond (décisions en §0bis). Restent des
+ajustements de détail au fil des jalons. Ce document est la référence du plan.
+
+## 0. Règles de travail (contraintes permanentes)
+
+- Une seule branche de développement pour tout le travail : `dev/juliac-static-hdf5`
+  (créée depuis `main`, jamais `main` directement).
+- **Interdiction de commiter sans autorisation explicite** de l'utilisateur.
+- **Aucun push**, quel que soit le dépôt.
+- **Passage d'un jalon au suivant** : double condition obligatoire.
+  1. L'utilisateur a explicitement autorisé le passage au jalon suivant.
+  2. La branche est propre : `git status` ne montre aucune modification
+     non commitée ni fichier non suivi (hors fichiers explicitement ignorés
+     par `.gitignore`), c'est-à-dire que tout le travail du jalon courant est
+     commité.
+  Le jalon suivant ne démarre pas avant que ces deux conditions soient réunies.
+- Les fichiers de plan restent dans `docs/` pour la durée du chantier et seront
+  supprimés à la toute fin.
+- Formatage `jlfmt --inplace` avant toute validation ; tests et compilations
+  JuliaC exécutés en série, un seul processus.
+
+## 0bis. Décisions validées par l'utilisateur
+
+| # | Sujet | Décision |
+| --- | --- | --- |
+| 1 | Ordre des jalons | J1 `HDF5Ext` + `JLD2Ext`, J2 `StaticHDF5Ext` (lecture/écriture), J3 compilé en lecture, J4 compilé en écriture, J5 Eclipps compilé (§6) |
+| 2 | Architecture | Option A : extensions Julia |
+| 3 | HDF5 + StaticHDF5 co-présents | **Erreur explicite** au chargement |
+| 4 | Couche fichier | Handle bas niveau piloté par le cœur |
+| 5 | StaticHDF5 | **Pas de fork** ; le manque est implémenté dans `ext/BcubeCGNSStaticHDF5Ext.jl` au-dessus de `StaticHDF5.API` ; propositions finales à gbaraldi (§10) |
+| 6 | `write_file` JLD2 | **Reste un stub** `error("not implemented yet")` |
+| 7 | Nommage décodage/encodage | Noms `hdf5_to_node`/`node_to_hdf5` conservés, privés, utilisés uniquement au plus haut niveau |
+| 8 | `collection_append` StaticHDF5 | **Repoussé** |
+| 9 | Scripts JuliaC | **Pas d'exemples** : cas de test dans `test/` + workflow GitHub de compilation |
+| 10 | Checksums VTK | **Un seul jeu** tant que les sorties sont identiques |
+| 11 | CI | Un job par backend |
+| 12 | Docstrings | Un docstring par fonction documentée (en tête de la méthode générique) |
+| 13 | Contrat backend | Noms actuels sans préfixe (`open_cgns_file`, `read_cgns_attribute`, ...) ; privés, aucun `export` |
+| 14 | Handlers | `AbstractCGNSIoHandler <: Bcube.AbstractIoHandler` (cœur) ; types concrets **déclarés dans chaque extension** (`HDF5IoHandler`, `CGNSJLD2IoHandler`, futur `StaticHDF5IoHandler`) ; pas de handler générique concret |
+| 15 | Tests JuliaC | Structure Bcube : `test/juliac/` (scripts de cas + pilote `run.jl`) |
+| 15a | Cas JuliaC couverts | Uniquement quelques cas représentatifs (pas toute la suite) |
+| 15b | Tests par backend | Option (A) : environnement séparé `test/static_hdf5/` (sans `HDF5`) + `runtests.jl` dédié |
+| 15c | Déclencheur CI | Jobs StaticHDF5 et JuliaC déclenchés comme aujourd'hui : à chaque push sur une PR vers `main` |
+| 16 | Compatibilité Bcube | Uniquement `dev/juliac-trimming-mesh` |
+| 17 | JLD2 | Passe en extension (`BcubeCGNSJLD2Ext`) |
+| 18 | Eclipps | Doit devenir compilable, jalon J5 |
+| 19 | Validation écriture | Relecture par HDF5.jl, pas de `cgnscheck` en CI |
+| 20 | CI StaticHDF5 | Linux seulement |
+| 21 | Version | Reste `0.2.0` (jamais publiée) |
+| 22 | Branche / commits / push | Voir §0 |
+
+## 1. Objectif résumé
+
+Obtenir à terme une version compilable avec JuliaC de `BcubeCGNS`, qui
+implémente `Bcube.read_file` et `Bcube.write_file` pour le format CGNS (HDF5).
+
+Contraintes et briques identifiées :
+
+1. **Bcube** : s'appuyer sur la branche `dev/juliac-trimming-mesh` de
+   `bcube-project/Bcube.jl`, qui rend Bcube compilable avec JuliaC
+   (`--trim=safe`, workflow `test/juliac/run.jl`, `PLAN_JULIAC_CPU_GPU.md`).
+   Ce plan Bcube exclut explicitement du périmètre de compilation les entrées /
+   sorties de BcubeGmsh, BcubeCGNS et BcubeVTK. Le présent plan lève cette
+   exclusion pour CGNS (lecture, a minima).
+2. **Backend HDF5** : `HDF5.jl` n'est pas compilable (dépend de `Requires`,
+   `MPIPreferences`, `Preferences`, noms de librairie dynamiques, etc.).
+   Ajouter `StaticHDF5.jl` (`gbaraldi/StaticHDF5.jl`) comme second backend,
+   conçu pour la compilation.
+3. **Cohabitation des deux backends** : une solution proposée est le mécanisme
+   d'extensions Julia :
+   - `BcubeCGNSHDF5Ext` (dépendance faible `HDF5`) ;
+   - `BcubeCGNSStaticHDF5Ext` (dépendance faible `StaticHDF5`).
+   Le cœur `BcubeCGNS` ne dépend alors plus d'aucune librairie HDF5 et porte
+   tout le code CGNS métier.
+4. **Mutualisation** : factoriser un maximum de code dans `BcubeCGNS` en
+   définissant une interface « arbre CGNS en mémoire » (`read_node`,
+   `read_attribute`, `open_cgns_file`, etc.) que chaque extension implémente.
+   Le reste du code (décodage CGNS vers Bcube, encodage Bcube vers arbre) reste
+   commun et compilable.
+
+
+## 2. État des lieux du dépôt (constats vérifiés)
+
+- `src/BcubeCGNS.jl` : module avec `using HDF5`, `using JLD2`, inclusions
+  `cgns/`, `hdf5/`, `jld2/`, `mesh/`.
+- `src/cgns/` : arbre en mémoire `CGNSNode{L,V,C}` (`tree.jl`, `@enum
+  CGNSLabel`), recherche (`searching.jl`), et `io.jl` qui contient
+  **directement du code HDF5** (`node_to_hdf5`, `hdf5_to_node`, `read_data`,
+  `is_cgns_node`, `read_cgns_file`). Le sous-module `CGNS` fait `using HDF5`.
+- `src/hdf5/read.jl` (1809 lignes) : décodage complet CGNS vers Bcube, opère sur
+  un `CGNSNode` (sauf `h5open` + `CGNS.hdf5_to_node` en entrée). **Réutilisable
+  tel quel** si l'on dispose d'un arbre en mémoire.
+- `src/hdf5/write.jl` (741 lignes) : encode Bcube vers HDF5 **directement via
+  l'API HDF5.jl** (`h5open`, `create_group`, `create_dataset`, `write`,
+  `attributes`, `create_attribute` avec type chaîne fixe, `delete_object`,
+  `HDF5.libversion`, `HDF5.API.H5T_NATIVE_FLOAT`, `HDF5.dataspace`,
+  `track_order`). **Non réutilisable directement** : il mélange logique CGNS et
+  appels HDF5.
+- `src/hdf5/eclipps_to_surf.jl` : extraction Eclipps, dépend de
+  `h5open(CGNS.hdf5_to_node, ...)` (une ligne à recâbler) puis travaille sur
+  l'arbre.
+- `src/hdf5/common.jl` : `CGNSHDF5IoHandler <: Bcube.AbstractIoHandler` et
+  `Bcube._filename_to_handler(::Val{:cgns})` ; `is_volumic_entity` sur l'arbre
+  (réutilisable).
+- `src/mesh/mesh.jl` : `CGNSMesh` construit à partir de l'arbre (réutilisable).
+- `src/jld2/` : autre backend d'écriture (hors périmètre de compilation).
+- Tests : `test/runtests.jl` inclut 10 fichiers ; comparaisons de checksums VTK
+  dépendantes de la version de Julia (`checksums-1.12.sha1`, `1.13.sha1`).
+  Environnement : Julia 1.13.1/1.13.3, Bcube 0.5.0.
+
+Conséquence : **la lecture est déjà architecturée « arbre en mémoire »**, seule
+la couche fichier (`cgns/io.jl`) et l'écriture sont couplées à HDF5.jl.
+
+## 3. Contraintes techniques identifiées
+
+### 3.1 StaticHDF5.jl : ce qui manque en écriture (audit précis)
+
+Version inspectée : `main` locale (`1b6fafd`), version 0.1.0. Les wrappers
+`libhdf5` bas niveau (`src/api/functions.jl`) contiennent déjà presque tout :
+`h5a_create`, `h5a_write`, `h5a_read`, `h5a_delete`, `h5a_get_type`,
+`h5t_copy`, `h5t_set_size`, `h5t_set_cset`, `h5t_set_strpad`,
+`h5l_delete`, `h5p_set_link_creation_order`, `h5_get_libversion`,
+`H5T_NATIVE_FLOAT`. **Ce qui manque est une API publique de haut niveau**
+(`src/StaticHDF5.jl`).
+
+Décision (réponse 5) : **pas de fork.** Les fonctions manquantes sont écrites
+dans `ext/BcubeCGNSStaticHDF5Ext.jl` et n'utilisent que
+`StaticHDF5.API` (wrappers C) plus les constantes déjà exportées par
+`StaticHDF5` (`READ_ONLY`, `READ_WRITE`, `CREATE`, `HDF5File`, `HDF5Group`,
+`get_hid`). Elles restent privées à l'extension. Une liste de propositions à
+remonter à gbaraldi est tenue en §10 et livrée en fin de chantier.
+
+| Besoin de `write.jl` | Existant | À écrire dans l'extension |
+| --- | --- | --- |
+| Attributs CGNS `label`/`name`/`type`/`flags` (chaîne de longueur fixe, datatype explicite) | Aucune fonction d'attribut publique ; wrappers `h5a_*` présents | `cgns_write_attribute!`, `cgns_read_attribute`, `cgns_has_attribute` |
+| Datatype chaîne fixe (`H5Tcopy` + `H5Tset_size` + `H5Tset_cset(ASCII)`) | `h5t_copy`, `h5t_set_size`, `h5t_set_cset` présents ; `_get_h5_datatype(String)` construit une chaîne **variable** | `fixed_string_datatype(n)::hid_t` |
+| Dataset CGNS nommé `" data"` et scalaires | `write_object` gère tableaux/scalaires, `" data"` est un nom valide (aucune restriction) | Rien |
+| Remplacer un dataset (`update_cgns_data` = `delete_object` + réécriture) | `h5l_delete` présent, pas exposé | `cgns_delete_dataset` (ou wrapper local) |
+| Ordre des liens (`track_order = true`) | `h5p_set_link_creation_order` présent | `cgns_create_file`/`cgns_create_group` avec GCPL |
+| Accès à la version libhdf5 (`HDF5.libversion`) | `h5_get_libversion` présent | `cgns_libversion()` |
+| Détection du format natif float (`H5T_NATIVE_FLOAT` vs IEEE) | `H5T_NATIVE_FLOAT`, `H5T_IEEE_F32LE`, etc. dans `API` | `cgns_native_float_format()` |
+| Mode `r+` (append) | `READ_WRITE` présent | **Repoussé** (réponse 8) |
+| Lecture d'attributs de longueur fixe | `read_object` gère les datasets chaîne fixe ; aucune lecture d'attribut | Traité par `cgns_read_attribute` |
+| Fermeture / finalisation | `close_file`, `close_group` manuels (pas de `do`-block) | Wrapper `try/finally` dans les fonctions de l'extension |
+
+Autres points relevés pendant l'audit :
+
+- `write_object` **inverse les dimensions** (`reverse!(dims)`) avant
+  `h5s_create_simple`, mais `read_object` renvoie `reverse(dims)`. Le résultat
+  sémantique est conservé, mais l'écriture passe par un tableau C-order implicite :
+  à vérifier sur un tableau 2D non contigu (transpose) avant de s'y fier.
+- `read_object` lève une erreur si le type stocké diffère du type demandé :
+  les `Int32`/`Int64` de CGNS devront correspondre exactement.
+- Pas de gestionnaire d'erreurs HDF5 en cas d'échec : les `h5*` renvoient
+  `herr_t < 0` (exceptions via `@h5error` côté API, à vérifier).
+
+**Conséquence** : la lecture (J2) est praticable avec l'API actuelle une fois
+`cgns_read_attribute` ajouté dans l'extension (`label`/`name`/`type`
+indispensables même en lecture). L'écriture (J2/J4) passe par les mêmes
+wrappers locaux ; aucune modification de StaticHDF5 n'est requise.
+
+### 3.2 Conflit de bibliothèques HDF5
+
+`HDF5.jl` et `StaticHDF5.jl` chargent tous deux `libhdf5` (via `HDF5_jll`).
+Charger les deux dans le même processus est risqué (double `H5close` à
+l'`atexit`, verrous distincts, handles incompatibles). L'avantage du mécanisme
+d'extensions est précisément de **ne jamais charger les deux** : seule
+l'extension correspondant à la dépendance présente est chargée. Cela impose que
+les tests des deux backends s'exécutent dans **des processus séparés**.
+
+### 3.3 JuliaC
+
+Contraintes connues et vérifiées par le plan Bcube :
+
+- `--trim=safe`, point d'entrée `@main`, Julia 1.13.3, JuliaC 0.3.12,
+  `JULIA_NUM_PRECOMPILE_TASKS=1`, exécution en série.
+- Les extensions sont supportées par JuliaC si la dépendance faible figure dans
+  l'environnement du projet compilé et est `using`ée par le paquet d'entrée ;
+  à vérifier en pratique.
+- `eval` dynamique : `src/cgns/utils.jl::string_to_enum` utilise
+  `eval(Symbol(str))` (incompatible trimming) ; à supprimer ou remplacer par le
+  dictionnaire `STRING_TO_CGNS_LABEL` existant.
+- Dispatch dynamique : surveiller les avertissements de `--trim=safe` sur les
+  chemins de lecture (types concrets de l'arbre).
+
+## 4. Options d'architecture envisagées
+
+### Option A — Extensions Julia (adoptée, réponse 2)
+
+- `BcubeCGNS` : dépendances fortes réduites (`Bcube`, `UnPack`,
+  `LinearAlgebra`, `SparseArrays`, toutes compilables).
+- `[weakdeps] HDF5`, `StaticHDF5`, `JLD2` ; `[extensions]` associées.
+- `ext/BcubeCGNSHDF5Ext.jl`, `ext/BcubeCGNSStaticHDF5Ext.jl`,
+  `ext/BcubeCGNSJLD2Ext.jl`. Aucun `export` : toute l'API reste privée
+  (réponse 7), comme aujourd'hui.
+- Interface commune définie côté cœur (voir §5).
+
+Avantages : un seul paquet, pas de duplication du code métier, backend choisi
+par l'environnement (présence de HDF5 ou de StaticHDF5). Inconvénient : deux
+backends HDF5 dans le même projet = ambiguïté, tranchée par une erreur
+explicite (réponse 3).
+
+### Option B — Séparation en deux paquets
+
+`BcubeCGNS` (cœur : `read_tree`, `write_tree`, `CGNSMesh`, Eclipps,
+encodage/décodage vers l'arbre en mémoire), plus `BcubeCGNSHDF5.jl` et
+`BcubeCGNSStaticHDF5.jl` (faisceaux fins dépendant du cœur et de
+`HDF5`/`StaticHDF5`). Aucune dépendance faible ; sélection par « quel paquet
+l'utilisateur installe ». Plus proche de l'esprit JuliaC (un exécutable
+n'embarque qu'une librairie). Inconvénient : trois paquets à versionner.
+
+### Option C — Préférences (`Preferences`)
+
+Rejetée : dépendances conditionnelles, `Requires`, complexité de trimming.
+
+### Option D — Reader/writer HDF5 pur Julia
+
+Hors périmètre (format complexe). Exclue.
+
+### Option E — Appels directs à `libhdf5` dans BcubeCGNS
+
+Sans objet : c'est ce que fait StaticHDF5 ; il manque surtout l'API attributs.
+
+**Décision : A** (extensions, réponse 2).
+
+## 5. Interface « arbre CGNS » (contour proposé)
+
+### 5.1 Couche fichier (backend)
+
+Décision : **handle bas niveau** (`[décidé, réponse 4]`). L'extension ne renvoie
+pas un arbre décodé ; elle fournit des primitives de navigation et de
+lecture/écriture d'attributs et de datasets, que le cœur (`BcubeCGNS`) pilote
+pour construire et parcourir le `CGNSNode`. `hdf5_to_node` et `node_to_hdf5`
+sont ainsi mutualisés et uniques.
+
+Contrat à implémenter par chaque extension (signatures indicatives). `handler`
+est l'ancre de dispatch (`AbstractCGNSIoHandler`) : chaque méthode de backend
+dispatche sur le type concret de son extension, ce qui évite toute type piracy.
+
+```julia
+# cycle de vie
+open_cgns_file(handler, path; mode = :r)              # -> handle
+close_cgns_file(handler, handle)
+create_cgns_file(handler, path; track_order = true)   # -> handle
+
+# navigation
+is_cgns_group(handler, handle, path)          # groupe ou dataset
+list_cgns_members(handler, handle, path)      # noms des enfants, dans l'ordre du fichier
+has_cgns_dataset(handler, handle, path)
+has_cgns_attribute(handler, handle, path, name)
+
+# lecture
+read_cgns_attribute(handler, handle, path, name)   # valeur décodée (chaîne fixe -> String)
+read_cgns_dataset(handler, handle, path)           # Array / scalaire
+
+# écriture
+create_cgns_group(handler, handle, path)
+write_cgns_dataset(handler, handle, path, data)
+write_cgns_attribute(handler, handle, path, name, value, datatype, length)
+delete_cgns_dataset(handler, handle, path)
+
+# métadonnées fichier
+cgns_libversion(handler)
+cgns_native_float_format(handler)
+```
+
+Le cœur assemble ces primitives (le `handler` est propagé en premier argument) :
+
+```julia
+hdf5_to_node(handler, handle, path = "/")        # décodage générique (mutualisé)
+node_to_hdf5(handler, handle, parent, node::CGNSNode)  # encodage générique (mutualisé)
+create_cgns_node(handler, handle, path, label; ...)
+append_cgns_data(handler, handle, path, data)
+update_cgns_data(handler, handle, path, data)
+```
+
+Côté extension HDF5, la résolution d'un chemin (`"/Base/Zone/ data"`) vers
+l'objet HDF5 est centralisée par `node_from_path(handle, path; required = true)`
+(single fonction, `required=false` renvoie `nothing` au lieu de lever).
+
+Décision (réponse 7) : les noms `hdf5_to_node`/`node_to_hdf5` sont conservés
+(caractère historique et explicite) ; tout est privé, aucun `export`. Ils sont
+utilisés uniquement au plus haut niveau (conversion fichier <-> arbre), jamais
+par les routines internes, qui travaillent sur `CGNSNode`. JLD2 et StaticHDF5
+partagent les mêmes structures en mémoire : seul l'accès fichier diffère.
+
+Les appels `h5open(...) do file ... end` de `read.jl` et `eclipps_to_surf.jl`
+sont remplacés par `open_cgns_file` + `try/finally`.
+
+### 5.2 Sélection du handler et règles de cohérence
+
+- `AbstractCGNSIoHandler <: Bcube.AbstractIoHandler` (défini dans le cœur,
+  `src/cgns/Backend.jl`) : chapeau de dispatch. `Bcube.read_file`/`write_file`
+  sont définis par le cœur pour `::AbstractCGNSIoHandler`.
+- Chaque extension **déclare son propre type concret** de handler
+  (`HDF5IoHandler` dans `BcubeCGNSHDF5Ext`, `CGNSJLD2IoHandler` dans
+  `BcubeCGNSJLD2Ext`, `StaticHDF5IoHandler` à venir) et l'enregistre auprès de
+  Bcube : `Bcube._filename_to_handler(::Val{:cgns}/:hdf5/:hdf) = HDF5_HANDLER`,
+  `::Val{:jld2} = CGNSJLD2IoHandler()`. Le cœur ne nomme **aucun** type
+  concret.
+- Pas de handler générique concret (`CGNSIoHandler` supprimé) : il n'aurait
+  aucun comportement propre et masquerait le backend actif.
+- **HDF5 et StaticHDF5 chargés ensemble = erreur explicite** (réponse 3),
+  vérifiée dans `__init__` de l'extension HDF5 via
+  `Base.get_extension(BcubeCGNS, :BcubeCGNSStaticHDF5Ext)` et
+  `check_backend_exclusivity`.
+
+## 6. Jalons (révisés, réponse 1)
+
+Chaque jalon : `jlfmt --inplace`, tests séquentiels, verdict explicite, aucun
+commit sans autorisation.
+
+### Statut des jalons
+
+| Jalon | État | Notes |
+| --- | --- | --- |
+| J0 (socle cœur/backend) | **Terminé, validé** | 447/447 assertions, checksums VTK inchangés (Julia 1.13.4, Bcube 0.5.0 registry). Voir §6.0. |
+| J1 (HDF5Ext + JLD2Ext) | En cours | HDF5Ext fonctionnel (lecture + écriture) ; JLD2Ext charge mais `child_match` manquant côté JLD2 (backend non testé). Reste : CI par extension, docstrings, branchement Bcube `dev/juliac-trimming-mesh`. |
+| J2 (StaticHDF5Ext) | À faire | — |
+| J3 (compilé lecture) | À faire | — |
+| J4 (compilé écriture) | À faire | — |
+| J5 (Eclipps compilé) | À faire | — |
+
+### J0 — Socle : découpage cœur / backend (préalable à tout jalon) — TERMINÉ
+
+Réalisé, et choix d'implémentation retenus (validés par revue utilisateur) :
+
+- `using HDF5`/`using JLD2` retirés du module principal ; `HDF5`, `JLD2` en
+  `[weakdeps]` + `[extensions]` (`Project.toml`). `cgns/CGNS.jl` ne dépend plus
+  de HDF5.
+- `string_to_enum` (`eval`) supprimé ; `enum_to_string` conservé.
+- `src/cgns/Backend.jl` : `AbstractCGNSIoHandler` + contrat du handle
+  (signatures handler-first, §5.1) + `check_backend_exclusivity`. **Aucun type
+  concret de handler dans le cœur.**
+- `hdf5_to_node`/`node_to_hdf5`/`read_data`/`is_cgns_node`/`read_cgns_file`
+  au-dessus du contrat (`src/cgns/io.jl`), `handler` propagé.
+- `src/hdf5/write.jl` → `src/cgns/encode.jl` (Bcube -> arbre via le contrat) ;
+  `src/hdf5/read.jl` → `src/cgns/decode.jl` ; `eclipps_to_surf.jl` →
+  `src/cgns/eclipps.jl`. `src/hdf5/common.jl` et `write.jl` supprimés,
+  `get_cgns_base` déplacé dans `src/common.jl`.
+- `src/jld2/*` → `ext/BcubeCGNSJLD2Ext/` ; `src/hdf5` HDF5 code →
+  `ext/BcubeCGNSHDF5Ext/hdf5_ext.jl`.
+- Extensions : `ext/BcubeCGNSHDF5Ext.jl` (module mince + `include`
+  `hdf5_ext.jl`) déclare `HDF5IoHandler` + `HDF5_HANDLER` + `node_from_path` +
+  toutes les méthodes du contrat (`::HDF5IoHandler`) +
+  `Bcube._filename_to_handler`. `ext/BcubeCGNSJLD2Ext.jl` déclare
+  `CGNSJLD2IoHandler` et inclut `jld2_common/read/write.jl`.
+- Compatibilité tests : `CGNS.read_cgns_file(filename)` (1 arg) résout le
+  handler via `Bcube._filename_to_handler` ; aucun call-site de test modifié.
+- Validation : `using BcubeCGNS` sans HDF5 OK ; lecture `two-quads.cgns` -> 2
+  cellules / 6 nœuds ; write roundtrip `rectangle_mesh(3,2)` ->
+  `[1.0,2.0,5.0,3.0,4.0,6.0]` ; **447/447**.
+
+Points d'attention pour la suite (issus de J0) :
+
+- L'extension JLD2 est fonctionnelle au chargement mais son backend de lecture
+  n'appelle un `child_match` non défini (code legacy non testé, hors suite).
+  À traiter si/quand JLD2 entre dans le périmètre.
+- `__init__` de HDF5Ext fait `Base.get_extension(BcubeCGNS,
+  :BcubeCGNSStaticHDF5Ext)` : inoffensif tant que l'extension StaticHDF5
+  n'existe pas (renvoie `nothing`).
+- Le prochain agent doit rester sur **Bcube 0.5.0 registry** pour J1 afin de
+  conserver les 447 assertions ; le passage à `dev/juliac-trimming-mesh`
+  (réponse 16) est nécessaire **au plus tard en J3** et casse actuellement ~36
+  tests via `exact_bc_faces`/`keys(mesh.bc_nodes)`/`Mesh` 10 champs/noms de
+  bords `String` vs `Symbol` — à réaligner côté tests ou côté Bcube.
+
+### J1 — Extensions `BcubeCGNSHDF5Ext` et `BcubeCGNSJLD2Ext` (non compilables)
+
+Objectif : parité fonctionnelle avec l'existant, dépendances faibles.
+
+**État** : l'essentiel est déjà réalisé en même temps que J0 (le découpage
+cœur/backend et les deux extensions ont été livrés ensemble). Reste à faire
+pour clôturer J1 :
+
+- [ ] Brancher `Bcube` sur `dev/juliac-trimming-mesh` (réponse 16) et réaligner
+      les ~36 tests cassés par les changements d'API Bcube (voir §6.0) — ou
+      décider de garder 0.5.0 jusqu'à J3. **Décision à prendre avec
+      l'utilisateur.**
+- [ ] CI : job séparé par extension (HDF5Ext, JLD2Ext), réponse 11.
+- [ ] Compléter/réviser les docstrings dans les extensions (réponse 12).
+- [ ] Optionnel (backend JLD2 hors suite) : définir `child_match` pour JLD2 ou
+      retirer le code legacy de `jld2_read.jl` qui l'utilise.
+- [ ] Validation : suite complète = 447/447, checksums VTK inchangés.
+
+Déjà fait :
+
+- `[weakdeps] HDF5`, `JLD2` ; `[extensions]` ; `using HDF5`/`using JLD2`
+  uniquement dans les extensions.
+- `BcubeCGNSHDF5Ext` : `HDF5IoHandler` + toutes les primitives HDF5 du contrat
+  (dispatch `::HDF5IoHandler`, sans type piracy) ; `read_file`/`write_file` et
+  `extract_surf_from_eclipps` vivent dans le cœur et pilotent le contrat.
+- `BcubeCGNSJLD2Ext` : `CGNSJLD2IoHandler` ; lecture legacy ; `write_file`
+  reste un stub `error("not implemented yet")` (réponse 6).
+- `__init__` HDF5Ext : détection « HDF5 + StaticHDF5 » = erreur explicite.
+
+### J2 — Extension `BcubeCGNSStaticHDF5Ext` (lecture + écriture, non compilée)
+
+Objectif : un backend StaticHDF5 fonctionnel sous Julia standard, avant tout
+cycle JuliaC.
+
+- **Pas de fork** (réponse 5). Les primitives manquantes sont écrites dans
+  `ext/BcubeCGNSStaticHDF5Ext.jl` au-dessus de `StaticHDF5.API` :
+  attribution/datatype chaîne fixe, `delete_object` local, création avec
+  ordre des liens, `libversion`, format natif (§3.1).
+- `collection_append` repoussé (réponse 8) : `write_file` en mode `"w"`
+  uniquement ; le mode append lève une erreur explicite si demandé.
+- Tests statiques : lecture de toutes les fixtures et équivalence des arbres
+  décodés avec HDF5.jl ; écriture puis relecture par HDF5.jl.
+- Validation : jeu de tests dédié exécuté dans **un processus séparé**
+  (jamais HDF5.jl dans le même processus).
+- Livrable annexe : `docs/statichdf5-proposals.md` (propositions à gbaraldi).
+
+### J3 — Version compilable en lecture
+
+- Cas de test compilables dans `test/` (réponse 9), pas d'exemples séparés :
+  `@main`, `using StaticHDF5`, lecture d'une fixture, sortie de valeurs clés.
+- Compilation `--trim=safe`, exécution, comparaison au résultat Julia
+  (mesh, data, compteurs, valeurs clés) sur les fixtures de lecture.
+- Workflow CI Linux (job séparé) qui vérifie la compilation.
+- Critère de sortie : lire toutes les fixtures (mono-zone) depuis le binaire.
+
+### J4 — Version compilable en écriture
+
+- Inclure `write_file` (sans `collection_append`).
+- Validation : binaire écrit un CGNS, relu par Julia + HDF5.jl hors binaire
+  et comparé à la référence.
+- Checksums VTK : un seul jeu tant que les sorties sont identiques (réponse 10).
+
+### J5 — `extract_surf_from_eclipps` compilable
+
+- Recâbler l'extraction Eclipps sur le contrat du cœur (`open_cgns_file`).
+- Validation : comparaison binaire vs Julia sur les 4 fixtures VTK acceptées +
+  les fixtures littérales Eclipps.
+
+### J6 — Documentation, CI et nettoyage
+
+- `docs/reader-coverage.md`, `docs/juliac.md`, `test/assets/README.md`,
+  `docs/statichdf5-proposals.md`.
+- CI : jobs séparés HDF5 (toutes plateformes), JLD2, StaticHDF5 (Linux),
+  JuliaC (Linux).
+- Suppression des fichiers de plan à la toute fin (sur autorisation).
+
+## 7. Risques et atténuations
+
+| Risque | Probabilité | Atténuation |
+| --- | --- | --- |
+| Compléments StaticHDF5 plus lourds que prévu | Moyenne | Wrappers `API` déjà présents, implémentation locale dans l'extension |
+| Les deux `libhdf5` chargées ensemble | Moyenne | Un backend par projet, tests en processus séparés, erreur explicite |
+| JuliaC ne résout pas l'extension | Moyenne | Prototype rapide en J3 |
+| Code dynamique détecté par `--trim=safe` | Moyenne | Correction itérative des avertissements |
+| Ordre des liens modifié sans `track_order` | Moyenne | `h5p_set_link_creation_order` déjà dans StaticHDF5 `API` |
+| Checksums VTK divergents selon le backend | Moyenne | Un seul jeu ; second jeu seulement si divergence constatée |
+| `write_object` et `reverse!(dims)` sur tableaux non contigus | Faible | Test croisé écriture StaticHDF5 / lecture HDF5.jl |
+
+## 8. Ce qui est hors périmètre
+
+- Multizone, domaines multiples.
+- Format CGNS ADF (v2).
+- Entrées/sorties parallèles (MPI).
+- Écriture des grid-motion et connectivités (état actuel).
+- `collection_append` StaticHDF5 (reporté).
+- `write_file` JLD2 (stub conservé).
+
+## 9. Historique des décisions (recherche et options écartées)
+
+Toutes les questions de conception sont tranchées ; §0bis en donne la synthèse.
+Cette section conserve la trace de la recherche et des options écartées.
+
+### 9.1 Tests par backend — décision
+
+Option **(A)** retenue. Le paquet `StaticHDF5` n'apparaît **pas** dans
+`test/Project.toml` principal ; `HDF5.jl` ne doit jamais être chargé dans un
+processus qui charge `BcubeCGNSStaticHDF5Ext`.
+
+Structure cible :
+
+```
+test/
+  Project.toml            # Bcube, BcubeVTK, HDF5, ... (inchangé)
+  runtests.jl             # suite HDF5 actuelle (inchangé)
+  static_hdf5/
+    Project.toml          # deps principales SANS HDF5 (StaticHDF5 via [sources] ou extras)
+    runtests.jl           # suite backend StaticHDF5
+  juliac/
+    Project.toml          # StaticHDF5, Bcube, BcubeCGNS (path)
+    run.jl                # pilote : compilation + comparaison
+    <cas>.jl              # quelques cas représentatifs
+```
+
+Les fichiers de test existants (`test_reader_semantics.jl`, etc.) sont
+réutilisés dans `static_hdf5/runtests.jl` par `include` relatif, sans
+duplication. La différence est l'absence de `HDF5.jl` et l'usage de
+`BcubeCGNSStaticHDF5IoHandler` explicite.
+
+Cas JuliaC (représentatifs, pas exhaustifs) :
+
+- lecture mono-zone (`two-quads.cgns`) ;
+- lecture MIXED (`mixed-quads-tris.cgns`) ;
+- lecture structurée 2D (`structured-2d.cgns`) ;
+- écriture (J4, à ajouter après ce jalon) ;
+- extraction Eclipps (`extract_surf_from_eclipps`, J5).
+
+Le pilote compare des sorties textuelles canoniques (nombre de cellules,
+indices, valeurs clés, connectivités) avec le résultat Julia, comme
+`test/juliac/run.jl` de Bcube.
+
+Déclencheur CI : les jobs StaticHDF5 et JuliaC utilisent la même condition
+que le job actuel (sur les PR vers `main`, à chaque push).
+
+### 9.2 Ce que font les autres packages (recherche)
+
+| Paquet | Approche observée |
+| --- | --- |
+| `Bcube.jl` (`dev/juliac-trimming-mesh`) | Un seul `test/Project.toml`, `test/runtests.jl` standard + un dossier `test/juliac/` dédié contenant **son propre `Project.toml`** et un pilote `run.jl` qui installe JuliaC dans un projet temporaire, compile chaque script de cas, exécute le binaire et compare. La CI lance `julia --startup-file=no test/juliac/run.jl`. |
+| `HDF5.jl` | Un seul `test/Project.toml`. Un `runtests.jl` unique inclut des fichiers par domaine et **aiguille par détection** : `if HDF5.has_ros3(); include("ros3.jl"); end`, `if HDF5.API.h5_get_libversion() >= v"1.12"; ...`. Les cas MPI sont dans `mpio.jl`, inclus seulement si MPI est fourni. Pas de second environnement. |
+| `BcubeGmsh.jl` / `BcubeVTK.jl` | Un seul `test/Project.toml` et un `runtests.jl` unique. |
+
+Constat : la convention dominante est un seul environnement de test et un
+`runtests.jl` qui bascule par condition d'environnement. Le cas StaticHDF5
+est particulier (interdiction de co-charger `HDF5.jl`), ce qui justifie un
+environnement séparé comme `test/juliac/` dans Bcube.
+
+Options écartées :
+
+- (B) condition `ENV["BCUBE_CGNS_BACKEND_STATIC"]` dans le `runtests.jl`
+  unique : rien n'empêche HDF5.jl d'être chargé ; fragile.
+- (C) duplication des fichiers de test dans `test/static_hdf5/` :
+  maintenance dédoublée, rejetée au profit de l'`include` relatif.
+
+## 10. Propositions futures à soumettre à StaticHDF5.jl
+
+Liste à compléter au fil des jalons, remise à gbaraldi en fin de chantier.
+
+- Accès aux attributs : `create_attribute`, `read_attribute`, `has_attribute`,
+  `delete_attribute` (chaîne fixe et typée).
+- `fixed_string_datatype(n)`.
+- `delete_object(obj, name)` / remplacement de lien.
+- `create_file`/`create_group` avec ordre des liens (`track_order`).
+- `libversion()` et accesseurs du format natif des flottants.
+- `do`-block `open_file(..., f)` pour éviter les fuites d'identifiants.
+
+

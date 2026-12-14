@@ -1,6 +1,6 @@
 """
     Bcube.read_file(
-        ::CGNSHDF5IoHandler,
+        ::AbstractCGNSIoHandler,
         filepath::String;
         domains = String[],
         varnames = nothing,
@@ -36,7 +36,7 @@ associations raise errors as described by the decoding helpers.
 See `Bcube.read_file` for more details. `refState` is a nested dictionary or `nothing`.
 """
 function Bcube.read_file(
-    ::CGNSHDF5IoHandler,
+    handler::AbstractCGNSIoHandler,
     filepath::String;
     domains = String[],
     varnames = nothing,
@@ -46,19 +46,22 @@ function Bcube.read_file(
     timestep = nothing,
     kwargs...,
 )
-    return h5open(filepath, "r") do file
-        tree = CGNS.hdf5_to_node(file)
-        return read_tree(
-            tree;
-            domains,
-            varnames,
-            topodim,
-            spacedim,
-            verbose,
-            timestep,
-            kwargs...,
-        )
+    handle = CGNS.open_cgns_file(handler, filepath)
+    tree = try
+        CGNS.hdf5_to_node(handler, handle)
+    finally
+        CGNS.close_cgns_file(handler, handle)
     end
+    return read_tree(
+        tree;
+        domains,
+        varnames,
+        topodim,
+        spacedim,
+        verbose,
+        timestep,
+        kwargs...,
+    )
 end
 
 """

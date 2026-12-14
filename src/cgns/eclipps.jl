@@ -43,7 +43,13 @@ function extract_surf_from_eclipps(
     verbose = false,
     timestep = nothing,
 )
-    tree = h5open(CGNS.hdf5_to_node, filepath, "r")
+    handler = Bcube._filename_to_handler(filepath)
+    handle = CGNS.open_cgns_file(handler, filepath)
+    tree = try
+        CGNS.hdf5_to_node(handler, handle)
+    finally
+        CGNS.close_cgns_file(handler, handle)
+    end
     return extract_eclipps_tree(tree, bcnames; verbose, timestep)
 end
 

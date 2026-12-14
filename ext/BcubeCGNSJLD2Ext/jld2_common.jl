@@ -1,4 +1,12 @@
-struct CGNSJLD2IoHandler <: Bcube.AbstractIoHandler end
+"""
+    CGNSJLD2IoHandler <: BcubeCGNS.CGNS.AbstractCGNSIoHandler
+
+Stateless backend handler for the `JLD2.jl` backend.
+
+The JLD2 backend decodes/encodes a JLD2-encoded CGNS tree directly (it does not
+use the HDF5 path contract), so it dispatches on its own handler type.
+"""
+struct CGNSJLD2IoHandler <: BcubeCGNS.CGNS.AbstractCGNSIoHandler end
 
 Bcube._filename_to_handler(::Val{:jld2}) = CGNSJLD2IoHandler()
 

@@ -1,14 +1,14 @@
 module BcubeCGNS
 using Bcube
-using HDF5
-using JLD2
 using LinearAlgebra: cross
 using SparseArrays
 using UnPack
 
 include("./common.jl")
 
-# CGNS tree
+# CGNS tree, backend contract and encoding/decoding (backend-agnostic).
+# The concrete file access (HDF5, StaticHDF5, JLD2) is provided by the package
+# extensions in `ext/`, so this module does not import any HDF5/JLD2 library.
 include("./cgns/CGNS.jl")
 import .CGNS:
     get_child,
@@ -19,18 +19,37 @@ import .CGNS:
     get_child_from_name_and_label,
     get_child_from_predicate
 
-# HDF5 reader/writer
-include("./hdf5/common.jl")
-include("./hdf5/read.jl")
-include("./hdf5/write.jl")
+# Backend contract primitives and path helper, imported so the CGNS encoding
+# (which also needs Bcube names) can live in the main module and stay unqualified.
+import .CGNS:
+    open_cgns_file,
+    close_cgns_file,
+    create_cgns_file,
+    is_cgns_group,
+    list_cgns_members,
+    has_cgns_dataset,
+    has_cgns_attribute,
+    read_cgns_attribute,
+    read_cgns_dataset,
+    create_cgns_group,
+    write_cgns_dataset,
+    write_cgns_attribute,
+    delete_cgns_dataset,
+    cgns_libversion,
+    cgns_native_float_format,
+    cgns_child_path
 
-# JLD2 reader/writer
-include("./jld2/common.jl")
-include("./jld2/read.jl")
-include("./jld2/write.jl")
+# IO handler umbrella (defined in Backend.jl) needed by the encoding and tests.
+import .CGNS: AbstractCGNSIoHandler
 
-# Other
-include("./hdf5/eclipps_to_surf.jl")
+# CGNS writer: encodes a Bcube mesh/data into a CGNS tree through the contract
+include("./cgns/encode.jl")
+
+# CGNS reader: decodes the in-memory tree into Bcube (backend-agnostic)
+include("./cgns/decode.jl")
+
+# Eclipps surface extraction (operates on the in-memory tree)
+include("./cgns/eclipps.jl")
 
 # (Bcube) CGNS Mesh
 include("./mesh/mesh.jl")

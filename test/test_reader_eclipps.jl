@@ -1,14 +1,14 @@
 # Serialize literal trees directly, independent of the package mesh writer.
 function write_literal_eclipps(filepath, tree)
-    BcubeCGNS.h5open(filepath, "w") do file
+    HDF5.h5open(filepath, "w") do file
         # Encode CGNS/HDF5 attributes explicitly; this is not a mesh-writer
         # roundtrip oracle. The literal connectivity above is the reference.
-        attrs=BcubeCGNS.attributes(file)
+        attrs=HDF5.attributes(file)
         attrs["name"]="HDF5 MotherNode"
         attrs["label"]="Root Node of HDF5 File"
         function store(parent, node)
-            group=BcubeCGNS.create_group(parent, reader_name(node))
-            attrs=BcubeCGNS.attributes(group)
+            group=HDF5.create_group(parent, reader_name(node))
+            attrs=HDF5.attributes(group)
             attrs["name"]=reader_name(node)
             attrs["label"]=ReaderCGNS.enum_to_string(ReaderCGNS.get_label(node))
             value=reader_value(node)
