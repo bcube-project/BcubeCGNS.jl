@@ -137,3 +137,35 @@ jobs:
             Pkg.activate("test/jld2"; io = devnull)
             include("test/jld2/runtests.jl")'
 
+  # StaticHDF5 backend (BcubeCGNSStaticHDF5Ext). It drives `libhdf5` through its
+  # own `ccall` bindings, and `HDF5.jl` cannot be loaded in the same process
+  # (both register the `libhdf5` handle; see plan §3.2, decision #3), so this job
+  # has a dedicated project (`test/static_hdf5/Project.toml`) and never loads
+  # HDF5.jl. The cross-backend testset spawns its own HDF5.jl environment; that
+  # environment exists for the readers in this job, so its `HDF5`/`Bcube`/
+  # `SHA` versions match the ones resolved here.
+  static_hdf5:
+    name: StaticHDF5Ext - ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    if: contains(github.event.pull_request.labels.*.name, 'draft') == false
+    strategy:
+      matrix:
+        os:
+          - ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - uses: julia-actions/setup-julia@latest
+        with:
+          version: '1.13'
+      - uses: julia-actions/cache@v2
+      - name: Instantiate the StaticHDF5 test environment
+        run: |
+          julia --startup-file=no --project=test/static_hdf5 -e '
+            using Pkg
+            Pkg.instantiate()'
+      - name: Run the StaticHDF5 suite
+        run: |
+          julia --startup-file=no --project=test/static_hdf5 test/static_hdf5/runtests.jl
+

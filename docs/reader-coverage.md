@@ -89,3 +89,17 @@ The suite was validated on Julia 1.13.3 with Bcube 0.5.0: 447 assertions pass,
 including the accepted VTK checksums and writer regressions. This does not claim
 validation of every declared older Bcube version. Normal tests require neither
 an external fixture generator nor the Eclipps paper.
+
+### StaticHDF5 backend
+
+`BcubeCGNSStaticHDF5Ext` provides the same reader and writer contract on
+`StaticHDF5.jl`, which binds `libhdf5` directly with `ccall`. Because `HDF5.jl`
+cannot be loaded in the same process, it has its own environment and suite
+(`test/static_hdf5/`, run by the `static_hdf5` CI job). That suite decodes all 13
+fixtures to the same trees `HDF5.jl` does (canonical per-node digests), and checks
+that a file written with `StaticHDF5` is decoded identically by `HDF5.jl` in a
+separate process. The cross-backend checks need a resolvable `HDF5.jl`
+environment; when one cannot be created (offline with a cold depot) they are
+skipped with a warning instead of failing. The `collection_append` (`r+`) write
+mode is not supported and raises. Upstream issues found while porting are in
+[StaticHDF5 proposals](statichdf5-proposals.md).

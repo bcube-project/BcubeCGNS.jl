@@ -1,0 +1,10 @@
+[deps]
+Bcube = "cf06320b-b7f3-4748-8003-81a6b6979792"
+BcubeCGNS = "a9bead8e-c4b5-4f51-8a4e-84805ae90250"
+SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
+StaticHDF5 = "391cb0f8-ad7e-4019-b821-cbf923e2cb8f"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[sources]
+BcubeCGNS = {path = "../.."}
+StaticHDF5 = {rev = "main", url = "https://github.com/gbaraldi/StaticHDF5.jl"}

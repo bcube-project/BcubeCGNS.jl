@@ -544,7 +544,9 @@ Options écartées :
 
 ## 10. Propositions futures à soumettre à StaticHDF5.jl
 
-Liste à compléter au fil des jalons, remise à gbaraldi en fin de chantier.
+Liste à compléter au fil des jalons, remise à gbaraldi en fin de chantier. Le
+détail vérifié (révision installée, impact, contournements) est dans
+[`docs/statichdf5-proposals.md`](statichdf5-proposals.md).
 
 - Accès aux attributs : `create_attribute`, `read_attribute`, `has_attribute`,
   `delete_attribute` (chaîne fixe et typée).
@@ -554,4 +556,61 @@ Liste à compléter au fil des jalons, remise à gbaraldi en fin de chantier.
 - `libversion()` et accesseurs du format natif des flottants.
 - `do`-block `open_file(..., f)` pour éviter les fuites d'identifiants.
 
+
+
+## 11. Journal technique
+
+Notes issues du travail, à garder au-delà du plan.
+
+### 11.1 `" hdf5version"` : message d'information seulement
+
+Le dataset racine `" hdf5version"` vaut `"HDF5 Version $(major).$(minor).$(patch)"`
+d'après `cgns_libversion(handler)` (`cgns_libversion()` lit `H5get_libversion()`).
+Les deux backends lisent la **même** libhdf5 liée par `HDF5_jll`, donc la valeur
+est identique dans un environnement donné. Elle n'est pas un invariant du format :
+`StaticHDF5` ne déclare que `HDF5_jll = "1"` alors que `HDF5.jl` épingle sa propre
+version de `HDF5_jll`, et le test croisé écriture/lecture s'exécute de toute façon
+dans deux environnements. Les tests comparent donc les arbres CGNS (qui excluent
+`" hdf5version"` et `" format"`), plus les attributs et le type/taille de chaque
+dataset, jamais le contenu de ce dataset.
+
+### 11.2 `" format"` dépend d'un test d'identité de datatype
+
+`cgns_native_float_format` renvoie `IEEE_*` si `H5T_NATIVE_FLOAT` est identique à
+un datatype IEEE prédéfini, sinon `NATIVE_<precision>`. Avec `HDF5_jll` 2.x,
+`H5T_NATIVE_FLOAT == H5T_IEEE_F32LE` est **faux**, donc les deux backends écrivent
+`NATIVE_32`. L'extension `StaticHDF5` en est un portage littéral pour que les deux
+écritures restent identiques (`test/static_hdf5/` le vérifie).
+
+### 11.3 Pièges de `StaticHDF5.API` rencontrés
+
+- `h5l_iterate(f, group, idx_type, order, idx = 0)` : le défaut de `idx` a été
+  corrigé dans la révision utilisée (il valait l'**enum** `H5_ITER_INC`, qu'un
+  `Ref{hsize_t}` ne sait pas convertir) ; sur une révision plus ancienne, passer
+  `0` explicitement.
+- `H5I_UNINIT` n'est pas exposé ; utiliser une valeur sentinelle explicite (`0`).
+- `H5P_CRT_ORDER_*` doit être posé sur la **GCPL de chaque groupe** (et la FCPL du
+  fichier), pas seulement sur le fichier : sinon `H5Literate` en
+  `H5_INDEX_CRT_ORDER` échoue (« no creation order index to query »).
+- `StaticHDF5.write_object` écrit les tableaux de `String` en chaînes
+  **variables** : insuffisant pour CGNS, d'où `fixed_string_datatype` (proposition
+  §10).
+
+### 11.4 L'ordre de lecture HDF5.jl exige lien **et** attribut
+
+`HDF5.jl` ne lit en ordre de création que si le groupe suit *à la fois* l'ordre de
+création des liens et celui des attributs (`HDF5.get_track_order`). Le défaut
+HDF5 est liens seuls (`H5P_CRT_ORDER_TRACKED` sans
+`H5P_CRT_ORDER_INDEXED`) ; l'écriture initiale de l'extension l'utilisait, donc
+`HDF5.jl` relisait les enfants en ordre de nom alors que `StaticHDF5`, en
+`H5_INDEX_CRT_ORDER`, les relisait en ordre de création : même contenu, digests
+différents. `set_track_order!` (GCPL du fichier **et** de chaque groupe) pose
+désormais `H5P_SET_LINK_CREATION_ORDER | H5P_SET_ATTR_CREATION_ORDER`, et les
+fichiers produits sont relus dans le même ordre par les deux backends.
+
+Point à retenir : `H5Literate` en `H5_INDEX_CRT_ORDER` **n'échoue pas** sur un
+groupe non indexé et retombe silencieusement sur l'ordre de nom ; c'est
+l'inverse qui se serait produit côté HDF5.jl (qui, lui, échoue). Les fixtures du
+dépôt, écrites par d'autres outils avec l'indexation des liens seuls, sont donc
+relues dans des ordres différents.
 
