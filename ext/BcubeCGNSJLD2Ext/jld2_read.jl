@@ -80,10 +80,15 @@ function jld2_cgns_mesh_to_bcube_mesh(zoneCGNS)
     c2n = Int.(zoneCGNS.c2n)
     c2t = map(cgns_entity_to_bcube_entity, zoneCGNS.c2t)
     c2nnodes = map(nnodes, c2t)
-    bc_names = Dict(i => bc.bcname for (i, bc) in enumerate(zoneCGNS.bcs))
-    bc_nodes = Dict(i => Int.(bc.bcnodes) for (i, bc) in enumerate(zoneCGNS.bcs))
+    # Name-keyed groups: same non-deprecated `Mesh` entry point as the core
+    # decoder (docs/juliac-plan.md, J3).
+    bc_nodes = Dict{String, Vector{Int}}(
+        name => unique(
+            Int[v for bc in zoneCGNS.bcs if bc.bcname == name for v in bc.bcnodes],
+        ) for name in unique(bc.bcname for bc in zoneCGNS.bcs)
+    )
 
-    return Bcube.Mesh(nodes, c2t, Bcube.Connectivity(c2nnodes, c2n); bc_names, bc_nodes)
+    return Bcube.Mesh(nodes, c2t, Bcube.Connectivity(c2nnodes, c2n); bc_nodes)
 end
 
 """

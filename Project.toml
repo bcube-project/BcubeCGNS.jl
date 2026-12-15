@@ -14,6 +14,11 @@ HDF5 = "f67ccb44-e63f-5c2f-98bd-6dc0ccc4ba2f"
 JLD2 = "033835bb-8acc-5ee8-8aae-3f567f8a3819"
 StaticHDF5 = "391cb0f8-ad7e-4019-b821-cbf923e2cb8f"
 
+[sources]
+# J3 (docs/juliac-plan.md): Bcube branch that makes the core JuliaC-compilable.
+# Mobile rev on purpose; switch back to the registry release at J7.
+Bcube = {rev = "dev/juliac-trimming-mesh", url = "https://github.com/bcube-project/Bcube.jl"}
+
 [extensions]
 BcubeCGNSHDF5Ext = "HDF5"
 BcubeCGNSJLD2Ext = "JLD2"

@@ -1336,17 +1336,17 @@ function cgns_mesh_to_bcube_mesh(zoneCGNS)
         )
     else
         names = unique([bc.bcname for bc in zoneCGNS.bcs])
-        bc_names = Dict{Int, String}(i => name for (i, name) in enumerate(names))
-        bc_nodes = Dict{Int, Vector{Int}}(
-            i => unique(
+        # Name-keyed boundary groups, i.e. the non-deprecated `Mesh` entry point:
+        # Bcube sorts the names and packs `bc_nodes`/`bc_faces` itself.
+        bc_nodes = Dict{String, Vector{Int}}(
+            name => unique(
                 Int[v for bc in zoneCGNS.bcs if bc.bcname == name for v in bc.bcnodes],
-            ) for (i, name) in enumerate(names)
+            ) for name in names
         )
         mesh = Bcube.Mesh(
             nodes,
             c2t,
             Bcube.Connectivity(c2nnodes, c2n);
-            bc_names,
             bc_nodes,
             absoluteNodeIndices = zoneCGNS.vtx_ln_to_gn,
             absoluteCellIndices = zoneCGNS.cell_ln_to_gn,
@@ -1378,10 +1378,10 @@ Return a mesh with consistent `bc_faces` and `f2bc` connectivity and unchanged g
 function exact_bc_faces(mesh, bcs)
     isempty(bcs) && return mesh
 
-    # Bcube builds named tuples in its dictionary iteration order, which need
-    # not match CGNS child order. Tags must follow that same named-tuple order.
-    names = collect(keys(mesh.bc_nodes))
-    groups = [[bc for bc in bcs if Symbol(bc.bcname) == name] for name in names]
+    # Bcube stores boundary groups and names in its own (sorted) order, which
+    # need not match CGNS child order. Tags must follow that same order.
+    names = collect(Bcube.boundary_names(mesh))
+    groups = [[bc for bc in bcs if bc.bcname == name] for name in names]
     f2n = Bcube.connectivities_indices(mesh, :f2n)
     f2c = Bcube.connectivities_indices(mesh, :f2c)
     exterior = Dict(
@@ -1418,11 +1418,12 @@ function exact_bc_faces(mesh, bcs)
         :face,
         Bcube.Connectivity(Int.(tags .> 0), tags[tags .> 0]),
     )
-    bc_faces = (; (name => faces[i] for (i, name) in enumerate(names))...)
-    return typeof(mesh)(
+    bc_faces = Bcube.Connectivity(faces)
+    return Bcube.Mesh{Bcube.topodim(mesh), Bcube.spacedim(mesh)}(
         mesh.nodes,
         mesh.entities,
         merge(mesh.connectivities, (; f2bc)),
+        mesh.bc_names,
         mesh.bc_nodes,
         bc_faces,
         mesh.absoluteNodeIndices,

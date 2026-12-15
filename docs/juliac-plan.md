@@ -25,7 +25,7 @@ ajustements de détail au fil des jalons. Ce document est la référence du plan
 
 | # | Sujet | Décision |
 | --- | --- | --- |
-| 1 | Ordre des jalons | J1 `HDF5Ext` + `JLD2Ext`, J2 `StaticHDF5Ext` (lecture/écriture), J3 compilé en lecture, J4 compilé en écriture, J5 Eclipps compilé (§6) |
+| 1 | Ordre des jalons | J1 `HDF5Ext` + `JLD2Ext`, J2 `StaticHDF5Ext` (lecture/écriture), J3 bascule Bcube `dev/juliac-trimming-mesh` + inventaire des régressions, J4 compilé en lecture, J5 compilé en écriture, J6 Eclipps compilé, J7 documentation/CI/nettoyage (§6) |
 | 2 | Architecture | Option A : extensions Julia |
 | 3 | HDF5 + StaticHDF5 co-présents | **Erreur explicite** au chargement |
 | 4 | Couche fichier | Handle bas niveau piloté par le cœur |
@@ -45,7 +45,7 @@ ajustements de détail au fil des jalons. Ce document est la référence du plan
 | 15c | Déclencheur CI | Jobs StaticHDF5 et JuliaC déclenchés comme aujourd'hui : à chaque push sur une PR vers `main` |
 | 16 | Compatibilité Bcube | Uniquement `dev/juliac-trimming-mesh` |
 | 17 | JLD2 | Passe en extension (`BcubeCGNSJLD2Ext`) |
-| 18 | Eclipps | Doit devenir compilable, jalon J5 |
+| 18 | Eclipps | Doit devenir compilable, jalon J6 |
 | 19 | Validation écriture | Relecture par HDF5.jl, pas de `cgnscheck` en CI |
 | 20 | CI StaticHDF5 | Linux seulement |
 | 21 | Version | Reste `0.2.0` (jamais publiée) |
@@ -158,7 +158,7 @@ Autres points relevés pendant l'audit :
 
 **Conséquence** : la lecture (J2) est praticable avec l'API actuelle une fois
 `cgns_read_attribute` ajouté dans l'extension (`label`/`name`/`type`
-indispensables même en lecture). L'écriture (J2/J4) passe par les mêmes
+indispensables même en lecture). L'écriture (J2/J5) passe par les mêmes
 wrappers locaux ; aucune modification de StaticHDF5 n'est requise.
 
 ### 3.2 Conflit de bibliothèques HDF5
@@ -317,11 +317,13 @@ commit sans autorisation.
 | Jalon | État | Notes |
 | --- | --- | --- |
 | J0 (socle cœur/backend) | **Terminé, validé** | 447/447 assertions, checksums VTK inchangés (Julia 1.13.4, Bcube 0.5.0 registry). Voir §6.0. |
-| J1 (HDF5Ext + JLD2Ext) | **Terminé, validé** | 447/447 assertions (Julia 1.13.4, Bcube 0.5.0 registry), checksums VTK inchangés ; CI par backend (`core`, `test` = HDF5Ext, `jld2`) ; docstrings complètes ; smoke test JLD2 (`test/jld2/`) à 3 pass + 1 broken marqué. Bcube reste sur 0.5.0 jusqu'à J2 (décision utilisateur). |
-| J2 (StaticHDF5Ext) | À faire | — |
-| J3 (compilé lecture) | À faire | — |
-| J4 (compilé écriture) | À faire | — |
-| J5 (Eclipps compilé) | À faire | — |
+| J1 (HDF5Ext + JLD2Ext) | **Terminé, validé** | 447/447 assertions (Julia 1.13.4, Bcube 0.5.0 registry), checksums VTK inchangés ; CI par backend (`core`, `test` = HDF5Ext, `jld2`) ; docstrings complètes ; smoke test JLD2 (`test/jld2/`) à 3 pass + 1 broken marqué. Bcube reste sur 0.5.0 registry jusqu'à la bascule de J3. |
+| J2 (StaticHDF5Ext) | **Terminé, validé** | Commit `9994c7e` « Add a StaticHDF5 backend » : extension, suite `test/static_hdf5/` (arbre de référence de 13 fixtures), job CI `static_hdf5`, `docs/statichdf5-proposals.md`. Validation annoncée au commit : 447/447 (HDF5, checksums VTK inchangés) et 50/50 (suite StaticHDF5 avec HDF5.jl disponible). |
+| J3 (bascule Bcube) | **Terminé, validé** | Bcube `dev/juliac-trimming-mesh` épinglé dans `[sources]` ; cœur et tests adaptés aux accesseurs par nom (`boundary_names`/`boundary_nodes`/`boundary_faces`, plus de `Symbol`), constructeur `Mesh` non déprécié, ordre des BC = ordre Bcube (trié). 447/447 (HDF5, checksums VTK inchangés) ; StaticHDF5 41/41 (9 contrôles croisés sautés hors ligne) ; JLD2 3 + 1 broken (inchangé). |
+| J4 (compilé lecture) | À faire | — |
+| J5 (compilé écriture) | À faire | — |
+| J6 (Eclipps compilé) | À faire | — |
+| J7 (doc, CI, nettoyage) | À faire | — |
 
 ### J0 — Socle : découpage cœur / backend (préalable à tout jalon) — TERMINÉ
 
@@ -363,11 +365,11 @@ Points d'attention pour la suite (issus de J0) :
 - `__init__` de HDF5Ext fait `Base.get_extension(BcubeCGNS,
   :BcubeCGNSStaticHDF5Ext)` : inoffensif tant que l'extension StaticHDF5
   n'existe pas (renvoie `nothing`).
-- Le prochain agent doit rester sur **Bcube 0.5.0 registry** pour J1 afin de
+- Le prochain agent doit rester sur **Bcube 0.5.0 registry** pour J1/J2 afin de
   conserver les 447 assertions ; le passage à `dev/juliac-trimming-mesh`
-  (réponse 16) est nécessaire **au plus tard en J3** et casse actuellement ~36
+  (réponse 16) est réalisé **en J3** et casse actuellement ~36
   tests via `exact_bc_faces`/`keys(mesh.bc_nodes)`/`Mesh` 10 champs/noms de
-  bords `String` vs `Symbol` — à réaligner côté tests ou côté Bcube.
+  bords `String` vs `Symbol` — inventaire puis arbitrage en J3.
 
 ### J1 — Extensions `BcubeCGNSHDF5Ext` et `BcubeCGNSJLD2Ext` (non compilables)
 
@@ -378,7 +380,7 @@ Objectif : parité fonctionnelle avec l'existant, dépendances faibles.
 - [x] Décision Bcube : **rester sur 0.5.0 registry jusqu'à J2** (choix de
       l'utilisateur). La bascule vers `dev/juliac-trimming-mesh` (réponse 16) et
       le réalignement des ~36 tests cassés par les changements d'API Bcube se
-      feront donc **en J2/J3**, pas en J1.
+      font donc **en J3**, pas en J1/J2.
 - [x] CI : un job par backend : `core` (cœur sans backend + garde-fou « pas de
       `using HDF5`/`JLD2` dans `src/` »), `test` (matrice `backend: [HDF5Ext]`,
       exécute `Pkg.test()`), `jld2` (`test/jld2/`, environnement sans HDF5).
@@ -413,6 +415,17 @@ Déjà fait :
 Objectif : un backend StaticHDF5 fonctionnel sous Julia standard, avant tout
 cycle JuliaC.
 
+**État** : terminé (commit `9994c7e`). Livré :
+
+- `ext/BcubeCGNSStaticHDF5Ext.jl` + `ext/BcubeCGNSStaticHDF5Ext/static_hdf5_ext.jl`
+  (portage du contrat HDF5 en lecture et écriture, au-dessus de `StaticHDF5.API`).
+- `test/static_hdf5/` : environnement séparé (jamais `HDF5.jl` dans le même
+  processus), arbre de référence de 13 fixtures (`reference_trees.sha1`),
+  aller-retour d'écriture et test croisé HDF5.jl en sous-processus.
+- Job CI `static_hdf5` (Linux) et `docs/statichdf5-proposals.md`.
+- Validation annoncée au commit : 447/447 (suite HDF5, checksums VTK inchangés)
+  et 50/50 (suite StaticHDF5 avec HDF5.jl disponible).
+
 - **Pas de fork** (réponse 5). Les primitives manquantes sont écrites dans
   `ext/BcubeCGNSStaticHDF5Ext.jl` au-dessus de `StaticHDF5.API` :
   attribution/datatype chaîne fixe, `delete_object` local, création avec
@@ -425,7 +438,58 @@ cycle JuliaC.
   (jamais HDF5.jl dans le même processus).
 - Livrable annexe : `docs/statichdf5-proposals.md` (propositions à gbaraldi).
 
-### J3 — Version compilable en lecture
+### J3 — Bascule Bcube `dev/juliac-trimming-mesh` et inventaire des régressions
+
+Objectif : adopter la branche Bcube qui rend le cœur compilable (réponse 16),
+mesurer son impact sur les trois suites, et livrer la liste des régressions
+**sans appliquer de correctif**.
+
+**État** : terminé. Inventaire livré (368 pass / 2 fail / 36 erreurs), arbitrage
+utilisateur appliqué, suites reverdies.
+
+- Résolution : Bcube épinglé sur `rev = "dev/juliac-trimming-mesh"` dans
+  `[sources]` (URL `https://github.com/bcube-project/Bcube.jl`), pour
+  l'environnement racine, `test/Project.toml` et `test/static_hdf5/`. L'env
+  `test/jld2` ne déclare pas Bcube (dépendance transitive) : la branche y arrive
+  par le projet du paquet.
+- Baseline : état `9994c7e` avec Bcube 0.5.0 registry (447/447 et 50/50).
+- Inventaire : `keys(::Connectivity)` (35 erreurs), `boundary_nodes(::Mesh,
+  ::Symbol)` (1), `@test_logs` pollués par le `depwarn` du constructeur legacy
+  (2 échecs), plus casses latentes (`typeof(mesh)(10 champs)`, comparaisons
+  `Symbol`, `keys(boundary_faces(mesh))`).
+- Corrections (arbitrage utilisateur) :
+  - `src/cgns/decode.jl` : construction `Mesh` par groupes nommés
+    (`bc_nodes::Dict{String, Vector{Int}}`), plus de `bc_names` déprécié ;
+    `exact_bc_faces` lit `Bcube.boundary_names(mesh)` et reconstruit via
+    `Bcube.Mesh{D,S}(…, 11 champs)` ; comparaisons de noms en `String`.
+  - `src/cgns/encode.jl` : boucle `enumerate(boundary_names(mesh))` +
+    `boundary_nodes(mesh, position)`, plus de `Symbol`.
+  - `ext/BcubeCGNSJLD2Ext/jld2_read.jl` : même construction nommée.
+  - Tests : `boundary_names`/`boundary_nodes(mesh, "…")` et clés `String`.
+- Sémantique retenue : les groupes de bord suivent l'ordre Bcube (noms triés au
+  constructeur), plus l'ordre des enfants CGNS. Conséquence pour l'écriture :
+  l'ordre des `BC_t` réécrits est alphabétique.
+- Checksums VTK : aucun hash mis à jour ; 447/447 inchangé (AGENTS.md).
+- Validation : HDF5 447/447 ; `test/static_hdf5` 41/41 (9 contrôles croisés
+  HDF5.jl sautés faute d'environnement résoluble hors ligne) ; `test/jld2`
+  3 pass + 1 broken (identique).
+
+Points déjà identifiés dans le diff Bcube (v0.5.0 → `dev/juliac-trimming-mesh`,
+`5f97d4b`), à confirmer par l'exécution :
+
+- `Mesh` : 10 → 11 champs, ajout de `bc_names::Vector{BoundaryName}` ;
+  `bc_nodes`/`bc_faces` deviennent des `Vector{Vector{Int}}` compactés en
+  `Connectivity` (`pack_boundary_groups`).
+- `BoundaryName = PaddedStaticString{…, 0x00}` ; `boundary_names(mesh)` renvoie
+  des `String` (plus des `Symbol`).
+- `src/cgns/decode.jl` : `keys(mesh.bc_nodes)` et reconstruction
+  `typeof(mesh)(…)` à 10 champs.
+- `src/cgns/encode.jl` : `zip(boundary_names(mesh), Bcube.boundary_nodes(mesh))`.
+- Construction legacy `Mesh(...; bc_names=Dict{Int,String}, …)` toujours
+  acceptée mais dépréciée (`Base.depwarn`) et trie les noms (`sort!(names)`),
+  donc ordre des tags différent de l'ordre CGNS.
+
+### J4 — Version compilable en lecture
 
 - Cas de test compilables dans `test/` (réponse 9), pas d'exemples séparés :
   `@main`, `using StaticHDF5`, lecture d'une fixture, sortie de valeurs clés.
@@ -434,20 +498,20 @@ cycle JuliaC.
 - Workflow CI Linux (job séparé) qui vérifie la compilation.
 - Critère de sortie : lire toutes les fixtures (mono-zone) depuis le binaire.
 
-### J4 — Version compilable en écriture
+### J5 — Version compilable en écriture
 
 - Inclure `write_file` (sans `collection_append`).
 - Validation : binaire écrit un CGNS, relu par Julia + HDF5.jl hors binaire
   et comparé à la référence.
 - Checksums VTK : un seul jeu tant que les sorties sont identiques (réponse 10).
 
-### J5 — `extract_surf_from_eclipps` compilable
+### J6 — `extract_surf_from_eclipps` compilable
 
 - Recâbler l'extraction Eclipps sur le contrat du cœur (`open_cgns_file`).
 - Validation : comparaison binaire vs Julia sur les 4 fixtures VTK acceptées +
   les fixtures littérales Eclipps.
 
-### J6 — Documentation, CI et nettoyage
+### J7 — Documentation, CI et nettoyage
 
 - `docs/reader-coverage.md`, `docs/juliac.md`, `test/assets/README.md`,
   `docs/statichdf5-proposals.md`.
@@ -461,7 +525,7 @@ cycle JuliaC.
 | --- | --- | --- |
 | Compléments StaticHDF5 plus lourds que prévu | Moyenne | Wrappers `API` déjà présents, implémentation locale dans l'extension |
 | Les deux `libhdf5` chargées ensemble | Moyenne | Un backend par projet, tests en processus séparés, erreur explicite |
-| JuliaC ne résout pas l'extension | Moyenne | Prototype rapide en J3 |
+| JuliaC ne résout pas l'extension | Moyenne | Prototype rapide en J4 |
 | Code dynamique détecté par `--trim=safe` | Moyenne | Correction itérative des avertissements |
 | Ordre des liens modifié sans `track_order` | Moyenne | `h5p_set_link_creation_order` déjà dans StaticHDF5 `API` |
 | Checksums VTK divergents selon le backend | Moyenne | Un seul jeu ; second jeu seulement si divergence constatée |
@@ -512,8 +576,8 @@ Cas JuliaC (représentatifs, pas exhaustifs) :
 - lecture mono-zone (`two-quads.cgns`) ;
 - lecture MIXED (`mixed-quads-tris.cgns`) ;
 - lecture structurée 2D (`structured-2d.cgns`) ;
-- écriture (J4, à ajouter après ce jalon) ;
-- extraction Eclipps (`extract_surf_from_eclipps`, J5).
+- écriture (J5, à ajouter après ce jalon) ;
+- extraction Eclipps (`extract_surf_from_eclipps`, J6).
 
 Le pilote compare des sorties textuelles canoniques (nombre de cellules,
 indices, valeurs clés, connectivités) avec le résultat Julia, comme
@@ -613,4 +677,26 @@ groupe non indexé et retombe silencieusement sur l'ordre de nom ; c'est
 l'inverse qui se serait produit côté HDF5.jl (qui, lui, échoue). Les fixtures du
 dépôt, écrites par d'autres outils avec l'indexation des liens seuls, sont donc
 relues dans des ordres différents.
+
+
+### 11.5 API `Mesh` de Bcube (`dev/juliac-trimming-mesh`) : groupes de bord
+
+- `Mesh` ajoute `bc_names::Vector{BoundaryName}`. Contrairement à l'apparence
+  « vecteur de vecteurs », `bc_nodes` et `bc_faces` sont **compactés en
+  `Connectivity`** par le constructeur haut niveau (`pack_boundary_groups`) :
+  l'indexation et l'itération rendent des vues par groupe, mais `keys` n'existe
+  pas.
+- Accès publics : `boundary_names(mesh)` → `Vector{String}`,
+  `boundary_nodes(mesh[, position | name])`,
+  `boundary_faces(mesh[, position | name])`, `boundary_index(mesh, name)`,
+  `nboundaries(mesh)`. Plus de `Symbol`.
+- `build_mesh` trie les noms (`sort!(names)`) : l'ordre des groupes est
+  alphabétique, pas l'ordre des enfants CGNS.
+- Construction non dépréciée :
+  `Mesh(nodes, celltypes, c2n; bc_nodes = Dict{String, Vector{Int}}, …)`.
+  L'ancien `bc_names::Dict{Int, String}` émet un `depwarn` qui pollue
+  `@test_logs`.
+- Reconstruction d'un mesh existant :
+  `Mesh{D, S}(nodes, entities, connectivities, bc_names, bc_nodes, bc_faces,
+  absoluteNodeIndices, absoluteCellIndices, metadata, backend)`.
 

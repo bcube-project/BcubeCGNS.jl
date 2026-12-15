@@ -5,3 +5,7 @@ DelimitedFiles = "8bb1440f-4735-579b-a4ab-409b98df4dab"
 HDF5 = "f67ccb44-e63f-5c2f-98bd-6dc0ccc4ba2f"
 SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[sources]
+# J3 (docs/juliac-plan.md): same Bcube branch as the package project.
+Bcube = {rev = "dev/juliac-trimming-mesh", url = "https://github.com/bcube-project/Bcube.jl"}

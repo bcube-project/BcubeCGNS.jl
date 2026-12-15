@@ -519,8 +519,8 @@ function create_cgns_bcs(handler, handle, mesh, zone; verbose = false)
         "ZoneBC_t";
         type = "MT",
     )
-    for (symbol, bcnodes) in zip(boundary_names(mesh), Bcube.boundary_nodes(mesh))
-        name = string(symbol)
+    for (position, name) in enumerate(boundary_names(mesh))
+        bcnodes = Bcube.boundary_nodes(mesh, position)
         bc = create_cgns_node(
             handler,
             handle,
