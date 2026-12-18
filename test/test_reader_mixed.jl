@@ -53,6 +53,20 @@ function mixed_records(conn; offsets = nothing)
         end,
     )
 end
+@testset "Geometric order of selected cells" begin
+    # CGNS codes 5/7 are linear, while 6/8/9 are quadratic.
+    linear = BcubeCGNS.cgns_cell_entities([5, 7], Val(2), nothing)
+    quadratic = BcubeCGNS.cgns_cell_entities([6, 8, 9], Val(2), nothing)
+    @test eltype(linear) == Union{Bcube.Tri3_t, Bcube.Quad4_t}
+    @test eltype(quadratic) == Union{Bcube.Tri6_t, Bcube.Quad8_t, Bcube.Quad9_t}
+    @test_throws ArgumentError BcubeCGNS.cgns_cell_entities([5, 6], Val(2), nothing)
+    @test_throws ArgumentError BcubeCGNS.cgns_cell_entities([6, 5], Val(2), nothing)
+    @test_throws ArgumentError BcubeCGNS.read_tree_dim(
+        mixed_fixture(),
+        Val(2);
+        geometric_order = Val(2),
+    )
+end
 @testset "MIXED topology, fields and boundaries" begin
     result = read_file(joinpath(assets_path, "mixed-quads-tris.cgns"); varnames = "*")
     mesh = result.mesh

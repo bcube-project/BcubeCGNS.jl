@@ -82,16 +82,10 @@ end
 Read a single-zone CGNS/HDF5 file whose effective topological dimension is
 exactly `D` (one of 1, 2, 3).
 
-This is the dimension-specialized counterpart of `Bcube.read_file`: `D` is a
-type parameter, so the decoded `Mesh` has a concrete Julia type. `Bcube.read_file`
-cannot offer that because it dispatches on a dimension read from the file, and
-a `Mesh` type union over every supported dimension collapses to an abstract
-`Mesh` (Julia keeps at most three `tmerge` variants), which `--trim=safe`
-rejects. The compiled test cases therefore call this entry point, which *checks*
-the dimension instead of branching on it (plan §6 J4 step 4, §11.7).
-
-Divergence from the computed dimension raises an error. All other arguments and
-the return value are those of `Bcube.read_file`.
+This entry point checks the dimension against the file instead of selecting
+it at runtime. Pass `geometric_order = Val(O)` to also check and specialize
+on the geometric order for JuliaC. By default the geometric order is detected
+from the selected cells.
 """
 function read_file_dim(handler, filepath::String, ::Val{D}; kwargs...) where {D}
     tree = read_cgns_tree(handler, filepath)
@@ -117,7 +111,8 @@ CGNS/HDF5. The input tree is not mutated. Multiple/missing bases or zones and no
 selection are errors. Full-dimensional reads validate the zone cell count;
 lower-dimensional unstructured reads select stored boundary elements instead.
 Requested full-zone CellCenter arrays cannot be associated with that selection;
-mesh-only and Vertex-only reads remain valid.
+mesh-only and Vertex-only reads remain valid. Selected cells must all have the
+same geometric order.
 """
 function read_tree(tree; kwargs...)
     # The effective dimension (after a `topodim` override) is a runtime value;
@@ -145,8 +140,8 @@ Read one CGNS base/zone of effective topological dimension `D` into
 `(; mesh, data, refState)`.
 
 `D` is checked against the file (base cell dimension, or the `topodim`
-override) and then used as a type parameter, so the returned `mesh` has a
-concrete type. Everything else follows `read_tree`/`Bcube.read_file`.
+override). The optional `geometric_order = Val(O)` checks the cell order
+and specializes mesh construction on it. Otherwise the order is detected.
 """
 function read_tree_dim(
     tree,
@@ -157,6 +152,7 @@ function read_tree_dim(
     spacedim = 0,
     verbose = false,
     timestep = nothing,
+    geometric_order::Union{Nothing, Val} = nothing,
     kwargs...,
 ) where {D}
     isempty(domains) || throw(ArgumentError("Reading selected domains is not supported"))
@@ -194,9 +190,7 @@ function read_tree_dim(
         zone_dim = dims[1],
     )
 
-    # Build Bcube Mesh: the cell dimension is now a type parameter (`Val(D)`), so
-    # `cgns_mesh_to_bcube_mesh` has a concrete `Mesh` type (plan §6 J4 step 1/4).
-    mesh = cgns_mesh_to_bcube_mesh(zoneCGNS, Val(D))
+    mesh = cgns_mesh_to_bcube_mesh(zoneCGNS, Val(D), geometric_order)
 
     # Build Bcube MeshCellData & MeshPointData
     if !isnothing(varnames)
@@ -1672,7 +1666,7 @@ function read_solution(zone, fs, varnames; verbose)
 end
 
 """
-    cgns_mesh_to_bcube_mesh(zoneCGNS, ::Val{D})
+    cgns_mesh_to_bcube_mesh(zoneCGNS, ::Val{D}, geometric_order = nothing)
 
 Convert the NamedTuple returned by `read_zone` to a Bcube Mesh, with the cell
 topological dimension `D` fixed by dispatch.
@@ -1684,40 +1678,44 @@ Vertex BCs use exterior faces whose nodes are all selected. Element BCs use
 exact exterior face node sets; invalid or interior selections raise errors.
 Shared family names aggregate nodes and independently resolved patch faces.
 
-`D` is the topological dimension of the selected cells, known by the zone
-reader. The cell codes are mapped with `cgns_cell_entity(_, Val(D))`, whose
-return type is a `Union` of entities of dimension `D`, so the `Mesh` type is
-determined by `D` alone (plan §6 J4 step 1).
+The cell type vector is restricted to dimension `D` and one geometric order.
+The order is detected from the cell codes or checked against the supplied
+`Val` before building the mesh.
 
 The space dimension is the number of coordinate columns; it is not a type
 parameter of the input, so it is dispatched once here (`Node` is an
 `SVector{spaceDim}`, and `Bcube.Node(::Vector)` would size it at runtime, which
 `--trim=safe` refuses, plan §11.7).
 """
-function cgns_mesh_to_bcube_mesh(zoneCGNS, ::Val{D}) where {D}
+function cgns_mesh_to_bcube_mesh(zoneCGNS, ::Val{D}, geometric_order = nothing) where {D}
     naxes = size(zoneCGNS.coords, 2)
     if naxes == 1
-        return _cgns_mesh_to_bcube_mesh(zoneCGNS, Val(D), Val(1))
+        return _cgns_mesh_to_bcube_mesh(zoneCGNS, Val(D), Val(1), geometric_order)
     elseif naxes == 2
-        return _cgns_mesh_to_bcube_mesh(zoneCGNS, Val(D), Val(2))
+        return _cgns_mesh_to_bcube_mesh(zoneCGNS, Val(D), Val(2), geometric_order)
     elseif naxes == 3
-        return _cgns_mesh_to_bcube_mesh(zoneCGNS, Val(D), Val(3))
+        return _cgns_mesh_to_bcube_mesh(zoneCGNS, Val(D), Val(3), geometric_order)
     end
     error("Unsupported number of coordinate axes ($naxes)")
 end
 
 """
-    _cgns_mesh_to_bcube_mesh(zoneCGNS, ::Val{D}, ::Val{S})
+    _cgns_mesh_to_bcube_mesh(zoneCGNS, ::Val{D}, ::Val{S}, geometric_order)
 
 Shared body of `cgns_mesh_to_bcube_mesh`: `D` is the cell topological dimension
 and `S` the space dimension, i.e. the number of `Node` coordinates.
 """
-function _cgns_mesh_to_bcube_mesh(zoneCGNS, ::Val{D}, ::Val{S}) where {D, S}
+function _cgns_mesh_to_bcube_mesh(
+    zoneCGNS,
+    ::Val{D},
+    ::Val{S},
+    geometric_order,
+) where {D, S}
     coords = zoneCGNS.coords
     nodes = [Bcube.Node(Bcube.SVector{S}(@view coords[i, :])) for i in 1:size(coords, 1)]
 
     c2n = Int.(zoneCGNS.c2n)
-    c2t = cgns_cell_entities(zoneCGNS.c2t, Val(D))
+    c2t = cgns_cell_entities(zoneCGNS.c2t, Val(D), geometric_order)
     c2nnodes = map(nnodes, c2t)
 
     # The mesh is built without boundary groups and the boundary associations

@@ -53,7 +53,13 @@ Read one single-zone CGNS file through the StaticHDF5 backend and print the
 canonical dump described above.
 """
 function dump_case(filepath)
-    result = BcubeCGNS.read_file_dim(HANDLER, filepath, DIM; varnames = "*")
+    result = BcubeCGNS.read_file_dim(
+        HANDLER,
+        filepath,
+        DIM;
+        geometric_order = Val(1),
+        varnames = "*",
+    )
     mesh = result.mesh
     c2n = Bcube.connectivities_indices(mesh, :c2n)
 

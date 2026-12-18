@@ -64,13 +64,8 @@ end
 Return the Bcube cell type matching a CGNS element code known to be a cell of
 topological dimension `D`.
 
-`cgns_mesh_to_bcube_mesh` uses this dimension-restricted mapping instead of
-`cgns_entity_to_bcube_entity` so that `map(cgns_cell_entity, c2t)` produces a
-vector whose element type is a `Union` of entities *of the same dimension*.
-That element type satisfies `E <: Bcube.AbstractEntityType{D}`, so Bcube's `Mesh`
-constructor resolves and the decoded mesh type is concrete (plan §6 J4 step 1).
-Codes of another dimension are rejected: the zone reader has already selected
-only the cells of `D`.
+The dimension-restricted mapping is used when constructing a typed vector of
+cells of one geometric order. Codes of another dimension raise an error.
 """
 function cgns_cell_entity(code::Integer, ::Val{1})
     code == 3 && return Bcube.Bar2_t()
@@ -98,45 +93,74 @@ function cgns_cell_entity(code::Integer, ::Val{3})
     error("CGNS element code $code is not a 3D cell")
 end
 
-# Cell entities of a single topological dimension. `cgns_mesh_to_bcube_mesh`
-# builds `Vector{CellEntityD}` (one of these aliases) instead of a `map` result,
-# because `map` over a `cgns_cell_entity` `Union` is inferred as
-# `Vector{T} where T<:AbstractEntityType{D}`: the element type would stay
-# abstract and every `Mesh` component abstract with it (plan §6 J4 step 1).
-const CellEntity1D = Union{Bcube.Bar2_t, Bcube.Bar3_t}
-const CellEntity2D = Union{
-    Bcube.Tri3_t,
-    Bcube.Tri6_t,
-    Bcube.Tri9_t,
-    Bcube.Tri10_t,
-    Bcube.Quad4_t,
-    Bcube.Quad8_t,
-    Bcube.Quad9_t,
-}
-const CellEntity3D = Union{
-    Bcube.Tetra4_t,
-    Bcube.Tetra10_t,
-    Bcube.Pyra5_t,
-    Bcube.Penta6_t,
-    Bcube.Hexa8_t,
-}
-
 """
-    cgns_cell_entities(codes, ::Val{D})
+    cgns_geometric_order(code::Integer)
 
-Map CGNS cell codes of topological dimension `D` to the typed cell-type vector
-`Vector{CellEntityD}` used by Bcube's `Mesh` constructor.
+Return the geometric order of a supported CGNS cell code.
 """
-function cgns_cell_entities(codes::AbstractVector{<:Integer}, ::Val{1})
-    return CellEntity1D[cgns_cell_entity(code, Val(1)) for code in codes]
+function cgns_geometric_order(code::Integer)
+    code in (3, 5, 7, 10, 12, 14, 17) && return 1
+    code in (4, 6, 8, 9, 11) && return 2
+    code in (25, 26) && return 3
+    throw(ArgumentError("Unsupported CGNS cell code $code"))
 end
 
-function cgns_cell_entities(codes::AbstractVector{<:Integer}, ::Val{2})
-    return CellEntity2D[cgns_cell_entity(code, Val(2)) for code in codes]
+"""
+    check_cgns_cell_order(codes, order)
+
+Require every selected CGNS cell to have the requested geometric order.
+"""
+function check_cgns_cell_order(codes, order)
+    for code in codes
+        cell_order = cgns_geometric_order(code)
+        cell_order == order || throw(
+            ArgumentError(
+                "Expected geometric order $order, found CGNS cell code $code of order $cell_order",
+            ),
+        )
+    end
 end
 
-function cgns_cell_entities(codes::AbstractVector{<:Integer}, ::Val{3})
-    return CellEntity3D[cgns_cell_entity(code, Val(3)) for code in codes]
+cgns_cell_type(::Val{1}, ::Val{1}) = Bcube.Bar2_t
+cgns_cell_type(::Val{1}, ::Val{2}) = Bcube.Bar3_t
+cgns_cell_type(::Val{2}, ::Val{1}) = Union{Bcube.Tri3_t, Bcube.Quad4_t}
+cgns_cell_type(::Val{2}, ::Val{2}) = Union{Bcube.Tri6_t, Bcube.Quad8_t, Bcube.Quad9_t}
+cgns_cell_type(::Val{2}, ::Val{3}) = Union{Bcube.Tri9_t, Bcube.Tri10_t}
+function cgns_cell_type(::Val{3}, ::Val{1})
+    Union{Bcube.Tetra4_t, Bcube.Pyra5_t, Bcube.Penta6_t, Bcube.Hexa8_t}
+end
+cgns_cell_type(::Val{3}, ::Val{2}) = Bcube.Tetra10_t
+function cgns_cell_type(::Val{D}, ::Val{O}) where {D, O}
+    throw(ArgumentError("Unsupported geometric order $O for CGNS cells of dimension $D"))
+end
+
+"""
+    cgns_cell_entities(codes, dim, ::Val{O})
+
+Check that the selected cells have geometric order `O`, then build a vector
+whose element type contains only that order and the given topological dimension.
+"""
+function cgns_cell_entities(
+    codes::AbstractVector{<:Integer},
+    dim::Val,
+    order::Val{O},
+) where {O}
+    cell_type = cgns_cell_type(dim, order)
+    check_cgns_cell_order(codes, O)
+    return cell_type[cgns_cell_entity(code, dim) for code in codes]
+end
+
+"""
+    cgns_cell_entities(codes, dim, ::Nothing)
+
+Select the geometric order from the first cell and validate the rest of the zone.
+An empty selection uses the first-order cell type for the given dimension.
+"""
+function cgns_cell_entities(codes::AbstractVector{<:Integer}, dim::Val, ::Nothing)
+    order = isempty(codes) ? 1 : cgns_geometric_order(first(codes))
+    order == 1 && return cgns_cell_entities(codes, dim, Val(1))
+    order == 2 && return cgns_cell_entities(codes, dim, Val(2))
+    return cgns_cell_entities(codes, dim, Val(3))
 end
 
 function is_volumic_entity(code::Integer, topo_dim)
