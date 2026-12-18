@@ -124,33 +124,79 @@ function get_cgns_label(handler, handle, path::AbstractString)
 end
 
 """
-    get_cgns_type_attr(handler, handle, path)
+    get_cgns_integer_data(handler, handle, path) -> Vector{<:Integer}
 
-Return the `type` attribute (datatype code) at `path`.
+Return the integer values of the `" data"` dataset at `path`, preserving the
+stored width (`I4` stays `Int32`, `I8` stays `Int64`).
+
+The append path pushes one entry into these arrays and rewrites them, so the
+width must survive the round trip: `IterationValues` and `NumberOfZones` stay
+`I4` (plan §6 J7). The `type` attribute is validated like the previous generic
+reader did, and the element type is selected by an explicit `isa` chain: the
+contract returns a union over every type a backend can decode, and broadcasting
+over that runtime element type is an unresolved call under `--trim=safe` (same
+motif as the writer, plan §11.15/§11.16).
 """
-function get_cgns_type_attr(handler, handle, path::AbstractString)
-    return read_cgns_attribute(handler, handle, path, "type")
+function get_cgns_integer_data(handler, handle, path::AbstractString)
+    data_type = read_string_attribute(handler, handle, path, "type")
+    data_type in ("I4", "I8") ||
+        error("Integer iterative data must have type I4 or I8, got '$(data_type)'")
+    data = read_cgns_dataset(handler, handle, cgns_child_path(path, " data"))
+    if data isa Vector{Int32}
+        return data
+    elseif data isa Vector{Int64}
+        return data
+    end
+    error("Integer iterative data must be stored as Int32 or Int64, got $(typeof(data))")
 end
 
 """
-    get_cgns_data_value(handler, handle, path)
+    get_cgns_real_data(handler, handle, path) -> Vector{<:AbstractFloat}
 
-Return the decoded `" data"` dataset at `path`, honouring the `type` attribute.
-
-`C1` string data is returned as a `String`; numeric `I4`/`I8`/`R4`/`R8` data is
-returned unchanged; any other datatype raises an error. Used by the append path
-to read back existing values before rewriting them.
+Return the real values of the `" data"` dataset at `path`, preserving the stored
+width (`R4` stays `Float32`, `R8` stays `Float64`). Same typing rationale as
+`get_cgns_integer_data`.
 """
-function get_cgns_data_value(handler, handle, path::AbstractString)
-    data_type = get_cgns_type_attr(handler, handle, path)
+function get_cgns_real_data(handler, handle, path::AbstractString)
+    data_type = read_string_attribute(handler, handle, path, "type")
+    data_type in ("R4", "R8") ||
+        error("Real iterative data must have type R4 or R8, got '$(data_type)'")
     data = read_cgns_dataset(handler, handle, cgns_child_path(path, " data"))
-    if data_type == "C1"
-        return String(UInt8.(data))
-    elseif data_type in ("I4", "I8", "R4", "R8")
+    if data isa Vector{Float64}
         return data
-    else
-        error("Datatype '$(data_type)' not handled")
+    elseif data isa Vector{Float32}
+        return data
     end
+    error("Real iterative data must be stored as Float64 or Float32, got $(typeof(data))")
+end
+
+"""
+    read_c1_data(handler, handle, path) -> Array{Int8}
+
+Read the `" data"` dataset of the `C1` node at `path` as an `Int8` byte array.
+
+`C1` data is byte-addressed, so a backend may hand it back as `UInt8`; the
+reinterpretation is exact and keeps the shape (`32 x n` for
+`FlowSolutionPointers`, `32 x 1 x n` for `ZonePointers`). `Int8` is what the
+writer stores, so rewriting a pointer keeps the datatype and the layout of the
+initial write (plan §6 J7).
+
+Both shapes are handled explicitly: returning `Array{Int8,N} where N` would
+leave `size` and the slice assignments on the caller side unresolved under
+`--trim=safe` (plan §11.15/§11.16).
+"""
+function read_c1_data(handler, handle, path::AbstractString)
+    data = read_cgns_dataset(handler, handle, cgns_child_path(path, " data"))
+    if data isa Array{Int8, 2}
+        return data
+    elseif data isa Array{Int8, 3}
+        return data
+    elseif data isa Array{UInt8, 2}
+        return copy(reinterpret(Int8, data))
+    elseif data isa Array{UInt8, 3}
+        return copy(reinterpret(Int8, data))
+    end
+    error("C1 data must be stored as Int8 or UInt8 bytes, got $(typeof(data))")
 end
 
 """
@@ -276,7 +322,7 @@ function append_to_cgns_file(
         )
     else
         verbose &&
-            println("Skipping BaseIterativeData because iteration < 0 or asked to skip it")
+            verbose_print("Skipping BaseIterativeData: iteration < 0 or asked to skip it")
     end
 
     # Append solution
@@ -923,30 +969,33 @@ function append_to_base_iterative_data(
     # hence we skip this part if the node is not found.
     iterationValues = get_cgns_child(handler, handle, bid; name = "IterationValues")
     if !isnothing(iterationValues)
-        iterations = get_cgns_data_value(handler, handle, iterationValues)
+        iterations = get_cgns_integer_data(handler, handle, iterationValues)
         (it ∈ iterations) && return
 
         # Append iteration to the list of iteration values
         push!(iterations, it)
         update_cgns_data(handler, handle, iterationValues, iterations)
 
-        # Increase the number of iterations stored in this BaseIterativeData
-        update_cgns_data(handler, handle, bid, length(iterations))
+        # Increase the number of iterations stored in this BaseIterativeData.
+        # `Int32` keeps the `I4` datatype of the initial write: `length` returns an
+        # `Int`, and writing that back would silently turn the `" data"` dataset
+        # into `I8` on the first append (plan §6 J7, point d'attention).
+        update_cgns_data(handler, handle, bid, Int32(length(iterations)))
     end
 
     numberOfZones = get_cgns_child(handler, handle, bid; name = "NumberOfZones")
-    data = get_cgns_data_value(handler, handle, numberOfZones)
+    data = get_cgns_integer_data(handler, handle, numberOfZones)
     nsteps = length(data)
     push!(data, 1)
     update_cgns_data(handler, handle, numberOfZones, data)
 
     timeValues = get_cgns_child(handler, handle, bid; name = "TimeValues")
-    data = push!(get_cgns_data_value(handler, handle, timeValues), time)
+    data = push!(get_cgns_real_data(handler, handle, timeValues), time)
     update_cgns_data(handler, handle, timeValues, data)
 
     zonePointers = get_cgns_child(handler, handle, bid; name = "ZonePointers")
-    data = read_cgns_dataset(handler, handle, cgns_child_path(zonePointers, " data"))
-    new_data = zeros(eltype(data), (32, 1, nsteps + 1))
+    data = read_c1_data(handler, handle, zonePointers)
+    new_data = zeros(Int8, 32, 1, nsteps + 1)
     str = str2int8_with_fixed_length(zonename, 32)
     for i in 1:nsteps
         new_data[:, 1, i] .= data[:, 1, i]
@@ -1025,9 +1074,9 @@ function append_to_zone_iterative_data(handler, handle, zone, it; verbose)
 
     # Append to FlowSolutionPointers
     fsPointers = get_cgns_child(handler, handle, zid; name = "FlowSolutionPointers")
-    data = read_cgns_dataset(handler, handle, cgns_child_path(fsPointers, " data"))
+    data = read_c1_data(handler, handle, fsPointers)
     n = size(data, 2)
-    new_data = zeros(eltype(data), (32, n + 1))
+    new_data = zeros(Int8, 32, n + 1)
     str = str2int8_with_fixed_length(fsname, 32)
     for i in 1:n
         new_data[:, i] .= data[:, i]

@@ -51,6 +51,7 @@ import .CGNS:
     has_cgns_attribute,
     read_cgns_attribute,
     read_cgns_dataset,
+    read_string_attribute,
     create_cgns_group,
     write_cgns_dataset,
     write_cgns_attribute,

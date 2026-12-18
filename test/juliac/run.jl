@@ -1,5 +1,6 @@
 # JuliaC driver: compile a few BcubeCGNS cases and compare the binary with the
-# same script run by Julia (plan §6 J4 read cases, §6 J5 write case).
+# same script run by Julia (plan §6 J4 read cases, §6 J5 write case, §6 J7 append
+# case).
 #
 # JuliaC is installed in a throwaway project, so the test environment itself
 # (`test/juliac/Project.toml`) keeps only what the case scripts need. The
@@ -25,6 +26,12 @@ ALL_CASES = (
 # process), so the on-disk layout is compared node by node.
 ALL_WRITE_CASES = (("write_rectangle" => "rectangle.cgns"),)
 
+# Append case (J7): the script writes iteration 1, reopens the same file in
+# update mode (`collection_append = true`) to write iteration 2, then dumps both
+# iterations. It is handled like a write case: each side writes its own file and
+# `compare_write.jl` compares the two appended trees.
+ALL_APPEND_CASES = (("append_rectangle" => "append_rectangle.cgns"),)
+
 # Eclipps extraction case (J6): one compiled script, run on several fixtures and
 # BC names. `extract_surf_from_eclipps` needs the BC name as a second argument,
 # which is why these cases carry their own argument list.
@@ -43,7 +50,9 @@ function selected_cases()
     select = strip(get(ENV, "BCUBECGNS_JULIAC_CASES", ""))
     isempty(select) && return ALL_CASES
     wanted = String.(split(select, ','))
-    known = String[first(case) for case in (ALL_CASES..., ALL_WRITE_CASES...)]
+    known = String[
+        first(case) for case in (ALL_CASES..., ALL_WRITE_CASES..., ALL_APPEND_CASES...)
+    ]
     push!(known, ECLIPPS_CASE)
     unknown = setdiff(wanted, known)
     isempty(unknown) || error("Unknown JuliaC case(s): $(join(unknown, ", "))")
@@ -57,6 +66,15 @@ function selected_write_cases()
     isempty(select) && return ALL_WRITE_CASES
     wanted = String.(split(select, ','))
     return Tuple(case for case in ALL_WRITE_CASES if first(case) in wanted)
+end
+
+# Same selection rule for the append cases
+# (`BCUBECGNS_JULIAC_CASES=append_rectangle`).
+function selected_append_cases()
+    select = strip(get(ENV, "BCUBECGNS_JULIAC_CASES", ""))
+    isempty(select) && return ALL_APPEND_CASES
+    wanted = String.(split(select, ','))
+    return Tuple(case for case in ALL_APPEND_CASES if first(case) in wanted)
 end
 
 # The Eclipps family is selected by its single case name; every fixture is then
@@ -134,6 +152,59 @@ function run_binary(executable, depot, arguments)
     return canonical(read(command, String))
 end
 
+"""
+    compare_written_case(case, filename, reference_julia, compiler_julia, compiler_project)
+
+Compile `case`, run it with Julia and with the binary, and compare what they wrote.
+
+Each side writes its own `<filename>`, reads it back and dumps the values, so the
+stdout lines are compared first. `compare_write.jl` then decodes both files node
+by node in a third process (StaticHDF5, never HDF5.jl), which covers the on-disk
+layout that the dump does not print (iterative metadata, datatypes, link order).
+Shared by the write (J5) and append (J7) families.
+"""
+function compare_written_case(
+    case,
+    filename,
+    reference_julia,
+    compiler_julia,
+    compiler_project,
+)
+    script = joinpath(SUITE, "$case.jl")
+    compare_script = joinpath(SUITE, "compare_write.jl")
+
+    mktempdir(; prefix = "bcubecgns-juliac-$case-") do work
+        reference_file = joinpath(work, "julia-$filename")
+        compiled_file = joinpath(work, "compiled-$filename")
+
+        # Reference: writes its file, reads it back, dumps the values.
+        reference = canonical(read(`$reference_julia $script $reference_file`, String))
+        compiled = with_compiled(
+            case,
+            script,
+            compiler_julia,
+            compiler_project,
+        ) do executable, depot
+            run_binary(executable, depot, [compiled_file])
+        end
+        count = compare(reference, compiled)
+
+        # Both files must decode to the same tree: same children, labels,
+        # value types and values. Decoding happens in a third process, so
+        # the check does not depend on the binary's own reader.
+        for file in (reference_file, compiled_file)
+            isfile(file) || error("Expected $file to be written")
+        end
+        summary =
+            read(`$reference_julia $compare_script $reference_file $compiled_file`, String)
+        print(summary)
+
+        println("$case: $count lines matched, written CGNS identical on disk")
+        flush(stdout)
+        return nothing
+    end
+end
+
 function @main(args::Vector{String})
     # JuliaC 0.3.12 targets the Julia 1.13 line; refuse other versions instead
     # of failing later inside the compiler.
@@ -181,41 +252,25 @@ function @main(args::Vector{String})
         for (case, filename) in selected_write_cases()
             println("Checking $case")
             flush(stdout)
-            script = joinpath(SUITE, "$case.jl")
-            compare_script = joinpath(SUITE, "compare_write.jl")
+            compare_written_case(
+                case,
+                filename,
+                reference_julia,
+                compiler_julia,
+                compiler_project,
+            )
+        end
 
-            mktempdir(; prefix = "bcubecgns-juliac-$case-") do work
-                reference_file = joinpath(work, "julia-$filename")
-                compiled_file = joinpath(work, "compiled-$filename")
-
-                # Reference: writes its file, reads it back, dumps the values.
-                reference =
-                    canonical(read(`$reference_julia $script $reference_file`, String))
-                compiled = with_compiled(
-                    case,
-                    script,
-                    compiler_julia,
-                    compiler_project,
-                ) do executable, depot
-                    run_binary(executable, depot, [compiled_file])
-                end
-                count = compare(reference, compiled)
-
-                # Both files must decode to the same tree: same children, labels,
-                # value types and values. Decoding happens in a third process, so
-                # the check does not depend on the binary's own reader.
-                for file in (reference_file, compiled_file)
-                    isfile(file) || error("Expected $file to be written")
-                end
-                summary = read(
-                    `$reference_julia $compare_script $reference_file $compiled_file`,
-                    String,
-                )
-                print(summary)
-
-                println("$case: $count lines matched, written CGNS identical on disk")
-                flush(stdout)
-            end
+        for (case, filename) in selected_append_cases()
+            println("Checking $case")
+            flush(stdout)
+            compare_written_case(
+                case,
+                filename,
+                reference_julia,
+                compiler_julia,
+                compiler_project,
+            )
         end
 
         eclipps = selected_eclipps_cases()

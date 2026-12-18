@@ -17,9 +17,14 @@
 #    attribute creation order tracked and indexed, exactly like HDF5.jl's
 #    `set_track_order!` (see `CRT_ORDER_FLAGS` below for why both are needed).
 #
-# The backend is read/write (`create_cgns_file`) only; random-access update
-# (`open_cgns_file(mode = :rw)` for `collection_append`) is deliberately not
-# implemented (decision #8) and raises an explicit error.
+# The backend creates files (`create_cgns_file`) and updates them in place
+# (`open_cgns_file(mode = :rw)` for `collection_append`, plan §6 J7). Replacing a
+# dataset always goes through `delete_cgns_dataset` first (`update_cgns_data` in
+# the core), exactly like the HDF5.jl backend: `HDF5.jl` refuses to create over an
+# existing name ("object already exists"), so both writers delete the link and
+# create a new dataset. The recreated link therefore moves to the end of its group
+# in creation order, in both backends, while the datatype of a rewritten dataset
+# is the one the core writes again (not inherited from the deleted one).
 
 #: Track and index creation order, for links *and* attributes.
 #:
@@ -61,7 +66,8 @@ Stateless backend handler for the `StaticHDF5.jl` backend.
 Every contract method below dispatches on this type, so the implementation
 lives in this extension (the handler is owned by the extension). The single
 instance `STATIC_HDF5_HANDLER` is registered with Bcube for `.cgns`/`.h5`/`.hdf`
-files. The backend is read/write but not random-access update (decision #8).
+files. The backend creates files, reads them, and updates them in place
+(`collection_append`, plan §6 J7).
 """
 struct StaticHDF5IoHandler <: CGNS.AbstractCGNSIoHandler end
 
@@ -423,8 +429,11 @@ function read_numeric_attribute(attribute, datatype, dims, nbytes)
         error("StaticHDF5 backend: unsupported floating-point size $(nbytes) bytes")
     elseif class == StaticHDF5.API.H5T_INTEGER
         signed = StaticHDF5.API.h5t_get_sign(datatype) == StaticHDF5.API.H5T_SGN_2
-        return signed ? read_signed_attribute(attribute, datatype, dims, nbytes) :
-               read_unsigned_attribute(attribute, datatype, dims, nbytes)
+        return if signed
+            read_signed_attribute(attribute, datatype, dims, nbytes)
+        else
+            read_unsigned_attribute(attribute, datatype, dims, nbytes)
+        end
     elseif class == StaticHDF5.API.H5T_BITFIELD
         if StaticHDF5.API.h5t_get_precision(datatype) == 1
             return read_attribute_elements(attribute, datatype, dims, Bool)
@@ -648,8 +657,11 @@ function read_numeric_dataset(dataset_id, datatype, dims, nbytes)
         error("StaticHDF5 backend: unsupported floating-point size $(nbytes) bytes")
     elseif class == StaticHDF5.API.H5T_INTEGER
         signed = StaticHDF5.API.h5t_get_sign(datatype) == StaticHDF5.API.H5T_SGN_2
-        return signed ? read_signed_dataset(dataset_id, datatype, dims, nbytes) :
-               read_unsigned_dataset(dataset_id, datatype, dims, nbytes)
+        return if signed
+            read_signed_dataset(dataset_id, datatype, dims, nbytes)
+        else
+            read_unsigned_dataset(dataset_id, datatype, dims, nbytes)
+        end
     elseif class == StaticHDF5.API.H5T_BITFIELD
         if StaticHDF5.API.h5t_get_precision(datatype) == 1
             return read_dataset_elements(dataset_id, datatype, dims, Bool)
@@ -834,16 +846,19 @@ end
 ##### Contract: lifecycle
 #####
 
-# Only reading is supported for an existing file (`mode = :r`). Random-access
-# update (`mode = :rw`, used by `collection_append`) is deferred by decision #8;
-# a silent no-op would corrupt a file, so it raises.
+# Reading opens an existing file read-only (`mode = :r`); `collection_append`
+# reopens it for random-access update (`mode = :rw`). Any other mode raises
+# instead of silently falling back, since it would change the file contract the
+# caller expects (`append_to_cgns_file` deletes and recreates datasets).
 function CGNS.open_cgns_file(::StaticHDF5IoHandler, path::AbstractString; mode::Symbol = :r)
-    mode === :r || error(
-        "StaticHDF5 backend: only read-only opening (mode = :r) is supported; " *
-        "random-access update (mode = :rw, used by collection_append) is not " *
-        "implemented yet.",
-    )
-    return StaticHDF5.open_file(String(path), StaticHDF5.READ_ONLY)
+    flags = if mode === :r
+        StaticHDF5.READ_ONLY
+    elseif mode === :rw
+        StaticHDF5.READ_WRITE
+    else
+        error("StaticHDF5 backend: unsupported CGNS open mode: $(mode)")
+    end
+    return StaticHDF5.open_file(String(path), flags)
 end
 
 function CGNS.close_cgns_file(::StaticHDF5IoHandler, handle)

@@ -19,9 +19,13 @@
 #                    StaticHDF5 (regression: attribute/dataset encoding).
 #   4. crosscheck  - the same file is read by HDF5.jl in a separate process and
 #                    matches a HDF5.jl-written reference (regression: on-disk
-#                    incompatibility between the two writers).
-#   5. append      - `collection_append` (random-access update) raises instead of
-#                    silently doing nothing (decision #8).
+#                    incompatibility between the two writers); the update path of
+#                    both writers is compared the same way.
+#   5. append      - `collection_append` (random-access update) adds an iteration
+#                    and keeps the mesh, datatypes and node order of the initial
+#                    write (regression: reopen or rewrite support, plan §6 J7).
+#   6. modes       - any opening mode other than `:r`/`:rw` raises instead of
+#                    silently falling back.
 #
 # (*) The `FIXTURES` list is compared against the committed digests in
 # `test/static_hdf5/reference_trees.sha1`, so the suite stays self-contained (no
@@ -93,14 +97,16 @@ cross-backend checks rather than reporting a backend failure.
 `Pkg.test()` runs the suite in a merged environment, so `BcubeCGNS` is not a
 dependency of `test/Project.toml` and a plain `--project=test` subprocess could
 not load it. The environment is therefore generated here and instantiated, and
-`BcubeCGNS` is developed from this checkout, so the subprocess runs against
-exactly the code under test.
+`BcubeCGNS` *and* `Bcube` are developed from the very copies this process loaded,
+so the subprocess runs against exactly the code under test.
 """
 function setup_hdf5_env(dir)
     mkpath(dir)
     # `develop` pins `BcubeCGNS` to this checkout by path (an explicit `path`
-    # develop cannot fall back to a registry copy, unlike a `[sources]` entry);
-    # `add` then resolves `Bcube`, `HDF5` and `SHA` from the registry/stdlibs.
+    # develop cannot fall back to a registry copy, unlike a `[sources]` entry).
+    # `Bcube` must be pinned the same way: a registry release has a different
+    # `Mesh`/boundary API, and the HDF5.jl write then fails half-way. `add` then
+    # resolves `HDF5` and `SHA` from the registry/stdlibs.
     # Offline resolution is attempted first so an installed and already-resolved
     # set of packages is reused as is: the subprocess must agree with the parent
     # process, and `HDF5_jll` versions differ in how they answer the `format`
@@ -111,7 +117,8 @@ function setup_hdf5_env(dir)
         """
         using Pkg
         Pkg.develop(path = raw"$(package_dir())")
-        Pkg.add(["Bcube", "HDF5", "SHA"])
+        Pkg.develop(path = raw"$(dirname(dirname(pathof(Bcube))))")
+        Pkg.add(["HDF5", "SHA"])
         """,
     )
     for offline in ("true", "false")
@@ -130,7 +137,25 @@ function setup_hdf5_env(dir)
 end
 
 # Directory of the `BcubeCGNS` checkout under test (the package `Project.toml`).
-package_dir() = dirname(dirname(dirname(pathof(BcubeCGNS))))
+#
+# `pathof` returns `<checkout>/src/BcubeCGNS.jl`, so two `dirname` calls are what
+# is needed; a third one points at the parent of the checkout, where Pkg then
+# fails with "could not find project file" (`setup_hdf5_env` would report it as a
+# missing network access).
+package_dir() = dirname(dirname(pathof(BcubeCGNS)))
+
+"""
+    find_child(node, name) -> CGNSNode
+
+Return the unique child of the decoded node `node` whose name is `name`.
+
+The CGNS layout written by this package is fixed, so an absent or duplicated
+child is a regression: `only` raises on an empty or ambiguous match instead of
+letting a test silently skip its checks.
+"""
+function find_child(node, name)
+    only(child for child in CGNS.get_children(node) if CGNS.get_name(child) == name)
+end
 
 @testset "StaticHDF5 backend" begin
     @testset "wiring" begin
@@ -320,18 +345,216 @@ package_dir() = dirname(dirname(dirname(pathof(BcubeCGNS))))
             # the agreement itself rather than a hardcoded string.
             @test startswith(lines[3], "format=")
             @test split(lines[3], '=')[2] == split(lines[4], '=')[2]
+
+            # (d) Update path (J7): each side appends iteration 2 to the file it
+            # just wrote (`collection_append = true` reopens it with `mode = :rw`),
+            # then HDF5.jl decodes both appended files again. This pins the
+            # cross-backend agreement of the iterative metadata rewritten by
+            # `update_cgns_data` and of the added `FlowSolution`, which the plain
+            # write above does not reach.
+            u2 = FEFunction(U, 2.0 * collect(1:get_ndofs(U)))
+            write_file(
+                static_file,
+                mesh,
+                Dict("Temperature" => u2),
+                2,
+                1.0;
+                collection_append = true,
+            )
+
+            append_script = joinpath(dir, "append_hdf5.jl")
+            write(
+                append_script,
+                """
+                using Bcube, BcubeCGNS, HDF5
+                mesh = rectangle_mesh(3, 2)
+                U = TrialFESpace(FunctionSpace(:Lagrange, 1), mesh)
+                u = FEFunction(U, 2.0 * collect(1:get_ndofs(U)))
+                write_file(
+                    raw"$(hdf5_file)", mesh, Dict("Temperature" => u), 2, 1.0;
+                    collection_append = true,
+                )
+                """,
+            )
+            @test success(
+                pipeline(
+                    `$(Base.julia_cmd()) --startup-file=no --project=$hdf5_env $append_script`;
+                    stdout = devnull,
+                ),
+            )
+
+            appended_digest_file = joinpath(dir, "hdf5-appended.txt")
+            @test success(
+                pipeline(
+                    `$(Base.julia_cmd()) --startup-file=no --project=$hdf5_env $crosscheck $static_file $hdf5_file $appended_digest_file`;
+                    stdout = devnull,
+                ),
+            )
+
+            appended = readlines(appended_digest_file)
+            @test length(appended) == 4
+            appended_foreign, appended_foreign_nodes = split(appended[1], ' '; limit = 2)
+            appended_own, appended_own_nodes = split(appended[2], ' '; limit = 2)
+            @test appended_foreign ==
+                  bytes2hex(tree_digest(sort_siblings(CGNS.read_cgns_file(static_file))))
+            @test appended_own ==
+                  bytes2hex(tree_digest(sort_siblings(CGNS.read_cgns_file(hdf5_file))))
+            @test appended_own == appended_foreign
+            @test appended_own_nodes == appended_foreign_nodes
+            # The append really changed both files, so the comparison above is not
+            # re-checking the plain-written trees.
+            @test parse(Int, appended_own_nodes) > parse(Int, own_nodes)
+            @test split(appended[3], '=')[2] == split(appended[4], '=')[2]
         end
     end
 
-    # --- 5. Deliberately unsupported operations -----------------------------
+    # --- 5. `collection_append`: update an existing file in place (plan §6 J7) --
     #
-    # `StaticHDF5.jl` has no random-access update of an existing file
-    # (decision #8), so `collection_append` must fail loudly instead of silently
-    # dropping the appended timestep.
+    # `write_file(...; collection_append = true)` reopens the file through
+    # `open_cgns_file(handler, path; mode = :rw)` and appends one iteration:
+    # `append_to_cgns_file` reads `BaseIterativeData`, rewrites its datasets with
+    # `delete_cgns_dataset` + `write_cgns_dataset`, adds a `FlowSolution` and
+    # extends `ZoneIterativeData`. This testset detects: missing update support
+    # (the backend used to reject `:rw`, decision #8), a creation-order index lost
+    # when the file is reopened, attributes unreadable through the reopened
+    # handle, a rewritten dataset coming back with the wrong datatype, and the
+    # mesh part of the file changing when iteration 2 is written.
+    @testset "collection append" begin
+        handler = EXT.STATIC_HDF5_HANDLER
+        mktempdir() do dir
+            path = joinpath(dir, "append.cgns")
+            mesh = rectangle_mesh(3, 2)
+            U = TrialFESpace(FunctionSpace(:Lagrange, 1), mesh)
+            u1 = FEFunction(U, 1.0 * collect(1:get_ndofs(U)))
+            u2 = FEFunction(U, 2.0 * collect(1:get_ndofs(U)))
+
+            # Iteration 1: the initial write, at time 0.5.
+            write_file(path, mesh, Dict("Temperature" => u1), 1, 0.5)
+            before = sort_siblings(CGNS.read_cgns_file(handler, path))
+            zone_before = find_child(before, "Zone")
+
+            # Reopen for update: the creation-order index (`H5_INDEX_CRT_ORDER`) and
+            # the fixed-string attributes must survive a close/reopen cycle, through
+            # the very handle the append path uses.
+            handle = CGNS.open_cgns_file(handler, path; mode = :rw)
+            try
+                @test CGNS.list_cgns_members(handler, handle, "/") ==
+                      [" hdf5version", " format", "CGNSLibraryVersion", "Base"]
+                @test CGNS.list_cgns_members(handler, handle, "/Base/Zone") == [
+                    " data",
+                    "ZoneType",
+                    "GridCoordinates",
+                    "Quad4",
+                    "ZoneBC",
+                    "FlowSolutionVertex#1",
+                    "ZoneIterativeData",
+                ]
+                @test CGNS.read_cgns_attribute(handler, handle, "/Base/Zone", "label") ==
+                      "Zone_t"
+
+                # Delete + rewrite of a `" data"` dataset on the reopened file: the
+                # primitive `update_cgns_data` builds the append on. The value must
+                # come back as `Float64` (the `R8` of the initial write).
+                time_path = "/Base/BaseIterativeData/TimeValues/ data"
+                @test CGNS.read_cgns_dataset(handler, handle, time_path) == [0.5]
+                CGNS.delete_cgns_dataset(handler, handle, time_path)
+                CGNS.write_cgns_dataset(handler, handle, time_path, [0.5])
+                @test CGNS.read_cgns_dataset(handler, handle, time_path) == [0.5]
+            finally
+                CGNS.close_cgns_file(handler, handle)
+            end
+
+            # Iteration 2 through the public API: reopen, append, close.
+            write_file(
+                path,
+                mesh,
+                Dict("Temperature" => u2),
+                2,
+                1.0;
+                collection_append = true,
+            )
+
+            # Both iterations are readable, selected by the timestep pointers.
+            result = read_file(path; varnames = "*", timestep = 1)
+            @test get_values(result.data["FlowSolutionVertex#1"]["Temperature"]) ==
+                  [1.0, 2.0, 5.0, 3.0, 4.0, 6.0]
+            result = read_file(path; varnames = "*", timestep = 2)
+            @test get_values(result.data["FlowSolutionVertex#2"]["Temperature"]) ==
+                  2 .* [1.0, 2.0, 5.0, 3.0, 4.0, 6.0]
+
+            # Iterative metadata: one time/iteration entry per appended step, still
+            # `R8`/`I4` (`time` and `Int32(it)` are what the initial write stored).
+            # `BaseIterativeData/" data"` (the number of steps) is rewritten by the
+            # append as `Int32` for the same reason: `length` returns an `Int`, and
+            # writing that back would silently turn the dataset into `I8`.
+            after = sort_siblings(CGNS.read_cgns_file(handler, path))
+            bid = find_child(after, "BaseIterativeData")
+            @test CGNS.get_value(bid) == Int32[2]
+            @test CGNS.get_value(find_child(bid, "TimeValues")) == [0.5, 1.0]
+            @test CGNS.get_value(find_child(bid, "IterationValues")) == Int32[1, 2]
+            @test CGNS.get_value(find_child(bid, "NumberOfZones")) == Int32[1, 1]
+            zone_after = find_child(after, "Zone")
+            pointers = find_child(
+                find_child(zone_after, "ZoneIterativeData"),
+                "FlowSolutionPointers",
+            )
+            @test CGNS.get_value(pointers) ==
+                  ["FlowSolutionVertex#1", "FlowSolutionVertex#2"]
+
+            # The mesh part is written once and must be untouched by the append:
+            # same labels, datatypes (`R8` coordinates, `I4` connectivity) and
+            # values, and same `Zone_t` data.
+            for name in ("ZoneType", "GridCoordinates", "Quad4", "ZoneBC")
+                @test canonical_lines(find_child(zone_after, name)) ==
+                      canonical_lines(find_child(zone_before, name))
+            end
+            @test CGNS.get_value(zone_after) == CGNS.get_value(zone_before)
+            connectivity =
+                find_child(find_child(zone_after, "Quad4"), "ElementConnectivity")
+            @test CGNS.get_value(connectivity) isa Vector{Int32}
+
+            # On-disk creation order: the initial members keep their positions and
+            # the new `FlowSolution` is appended last. Inside `BaseIterativeData`
+            # the rewritten `" data"` dataset was deleted and recreated, so it moved
+            # to the end; the HDF5.jl backend behaves the same, because the core
+            # deletes the link before writing (`update_cgns_data`).
+            handle = CGNS.open_cgns_file(handler, path)
+            members = try
+                (
+                    CGNS.list_cgns_members(handler, handle, "/Base/Zone"),
+                    CGNS.list_cgns_members(handler, handle, "/Base/BaseIterativeData"),
+                )
+            finally
+                CGNS.close_cgns_file(handler, handle)
+            end
+            @test members[1] == [
+                " data",
+                "ZoneType",
+                "GridCoordinates",
+                "Quad4",
+                "ZoneBC",
+                "FlowSolutionVertex#1",
+                "ZoneIterativeData",
+                "FlowSolutionVertex#2",
+            ]
+            @test members[2] == [
+                "NumberOfZones",
+                "TimeValues",
+                "IterationValues",
+                "ZonePointers",
+                " data",
+            ]
+        end
+    end
+
+    # --- 6. Deliberately unsupported operations -----------------------------
+    #
+    # Every opening mode other than `:r` (read) and `:rw` (update) must fail
+    # loudly instead of silently falling back to a different access mode.
     @testset "unsupported operations" begin
         path = joinpath(ASSETS, "timesteps.cgns")
         err = try
-            CGNS.open_cgns_file(EXT.STATIC_HDF5_HANDLER, path; mode = :rw)
+            CGNS.open_cgns_file(EXT.STATIC_HDF5_HANDLER, path; mode = :w)
             nothing
         catch e
             e
