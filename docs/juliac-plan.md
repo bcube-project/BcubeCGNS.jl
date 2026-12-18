@@ -320,7 +320,7 @@ commit sans autorisation.
 | J1 (HDF5Ext + JLD2Ext) | **Terminé, validé** | 447/447 assertions (Julia 1.13.4, Bcube 0.5.0 registry), checksums VTK inchangés ; CI par backend (`core`, `test` = HDF5Ext, `jld2`) ; docstrings complètes ; smoke test JLD2 (`test/jld2/`) à 3 pass + 1 broken marqué. Bcube reste sur 0.5.0 registry jusqu'à la bascule de J3. |
 | J2 (StaticHDF5Ext) | **Terminé, validé** | Commit `9994c7e` « Add a StaticHDF5 backend » : extension, suite `test/static_hdf5/` (arbre de référence de 13 fixtures), job CI `static_hdf5`, `docs/statichdf5-proposals.md`. Validation annoncée au commit : 447/447 (HDF5, checksums VTK inchangés) et 50/50 (suite StaticHDF5 avec HDF5.jl disponible). |
 | J3 (bascule Bcube) | **Terminé, validé** | Bcube `dev/juliac-trimming-mesh` épinglé dans `[sources]` ; cœur et tests adaptés aux accesseurs par nom (`boundary_names`/`boundary_nodes`/`boundary_faces`, plus de `Symbol`), constructeur `Mesh` non déprécié, ordre des BC = ordre Bcube (trié). 447/447 (HDF5, checksums VTK inchangés) ; StaticHDF5 41/41 (9 contrôles croisés sautés hors ligne) ; JLD2 3 + 1 broken (inchangé). |
-| J4 (compilé lecture) | **Implémenté, validé — non commité ; bloqué par la branche amont** | Harnais `test/juliac/` + pins JLL + job CI Linux écrits ; `--trim=safe` passe de 178/164 erreurs à **0** sur les trois cas (`two_quads`, `mixed_quads_tris`, `structured_2d`), sortie compilée identique à Julia. Diagnostic §11.6, expérience décisive §11.7, correctif amont `_build_faces!` §11.9, correctifs lecteur §11.10, régressions rétablies §11.10.1, hypothèse de maillage conforme §11.11. `Pkg.test()` 447/447, `test/static_hdf5` 41/41, `test/jld2` 3+1 broken. Rien de commité. **Attention** : la branche amont a ensuite remplacé ce correctif par une version simplifiée (`3d468a4`) qui repasse le lecteur à 16 erreurs `--trim=safe` (§11.11, rapport dans le dépôt Bcube). |
+| J4 (compilé lecture) | **Terminé, validé — commité et poussé ; étape 6 traitée (option a)** | Commits `7fd4bf8` (harnais `test/juliac/`, lecteur inférable, contrat des extensions) et `f9ac303` (ordre géométrique des cellules, §11.12). Re-mesuré à HEAD le 18/12/2026 sur la branche Bcube courante (v0.5.0, `f2n_from_c2n` simplifié `3d468a4`) : `--trim=safe` **0 erreur** et sorties identiques — `two_quads` 21 lignes, `mixed_quads_tris` 22, `structured_2d` 26 ; `Pkg.test()` **452/452** (447 + 5 tests d'ordre géométrique), checksums VTK inchangés ; `test/static_hdf5` 41/41 (9 contrôles croisés HDF5.jl sautés hors ligne) ; `test/jld2` 3 + 1 broken. Diagnostic §11.6-§11.8, correctif amont §11.9, correctifs lecteur §11.10, conformité §11.11 et mesure §11.13. **Étape 6 traitée (option a)** : `check_conforming_faces` refuse une face revendiquée par plus de deux cellules (§11.14) ; les bords partiellement tagués restent acceptés. **Attention** : les deux commits sont déjà sur `origin` (contra §0) et le message `wip` reste à réécrire. |
 | J5 (compilé écriture) | À faire | — |
 | J6 (Eclipps compilé) | À faire | — |
 | J7 (doc, CI, nettoyage) | À faire | — |
@@ -502,9 +502,11 @@ Points déjà identifiés dans le diff Bcube (v0.5.0 → `dev/juliac-trimming-me
 
 État de départ : harnais `test/juliac/` écrit (Project.toml avec pins JLL,
 `run.jl`, `cases.jl`, `report.jl`, trois cas `@main`), job CI Linux `juliac`
-ajouté, aucun commit. Diagnostic complet en §11.6, expérience décisive en
+ajouté. Diagnostic complet en §11.6, expérience décisive en
 §11.7. Les trois fixtures de J4 sont 2D : le chemin 2D suffit au critère de
-sortie, mais chaque étape est écrite pour ne pas bloquer la 3D.
+sortie, mais chaque étape est écrite pour ne pas bloquer la 3D. Ces éléments
+sont commités dans `7fd4bf8`, le contournement de `_build_faces!` dans
+`f9ac303` (§11.12).
 
 Les étapes se font **dans cet ordre**, en série (un processus Julia à la fois),
 avec `jlfmt --inplace` sur tout fichier Julia modifié et **sans commit** avant
@@ -579,6 +581,17 @@ Le nombre d'erreurs de trimming est dans la ligne
  - Critère : `test/juliac/run.jl` vert — les trois binaires sortent exactement
    les lignes de la référence Julia.
 
+État au 18/12/2026 : étapes 1 à 5 faites (commits `7fd4bf8` et `f9ac303`). Mesures
+à HEAD : `Pkg.test()` 452/452, `test/static_hdf5` 41/41 (9 sautés), `test/jld2`
+3 + 1 broken, `test/juliac` 0 erreur `--trim=safe` sur les trois cas (21/22/26
+lignes identiques). Deux préalables locaux : (1) `Pkg.resolve()` dans chaque
+environnement, car un manifest périmé garde le Bcube registry, dont
+`boundary_names` renvoie des `Symbol` et casse `encode.jl` ; (2) sous Windows
+`JULIA_LOAD_PATH` se sépare par `;`, donc la forme `"@:@stdlib"` de `run.jl`
+(forme POSIX) fait échouer `using Pkg` dans les sous-processus — CI Linux non
+concernée. Les artifacts `XML2_jll` et `JuliaC` demandent un accès réseau
+(proxy `http://proxy.onera:80` en local). Étape 6 : voir §11.13.
+
 #### Étape 5 — validation complète et verdict
 
  - `jlfmt --inplace` sur tous les fichiers Julia touchés.
@@ -588,7 +601,10 @@ Le nombre d'erreurs de trimming est dans la ligne
  - `julia --startup-file=no test/juliac/run.jl` vert sur les trois cas.
  - Vérifier qu'aucun checksum VTK ni fixture LFS n'a bougé
    (`git status`, `git diff --stat`).
- - Rédiger le verdict et **demander l'autorisation** avant tout commit.
+ - Fait le 18/12/2026 : `Pkg.test()` 452/452, `test/static_hdf5` 41/41 (9 sautés),
+   `test/jld2` 3 + 1 broken, `test/juliac` vert (`two_quads` 21 lignes,
+   `mixed_quads_tris` 22, `structured_2d` 26), aucun checksum VTK modifié.
+ - Verdict : lecture J4 validée à HEAD. Commits déjà faits et poussés (§0).
 
 #### Étape 6 — contrôle de conformité (hypothèse §11.11)
 
@@ -599,8 +615,19 @@ Le nombre d'erreurs de trimming est dans la ligne
    cellule n'est laissée hors des groupes de bord ; messages d'erreur explicites,
    et dispatch par type de cellule pour ne pas réintroduire d'appels non résolus
    sous `--trim=safe`.
- - Critère : `Pkg.test()` 447/447, les fixtures de J4 restent vertes, et un test
-   négatif (maillage « en T » construit en mémoire, cf. §11.11) lève l'erreur.
+ - Blocage mesuré (18/12/2026, §11.13) : la règle « toute face à une seule
+   cellule doit appartenir à un groupe de bord » rejette 7 fixtures sur 9
+   (deux-quads 5 faces non taguées, mixed-quads-tris 4, structured-1d 1,
+   structured-2d 6, structured-3d 14, poly-cubes 8, naca12-eclipps-structured
+   7 178) : les fichiers réels ne taguent qu'une partie de leur bord. Le critère
+   « fixtures de J4 vertes » est incompatible avec la règle telle quelle.
+ - Décision (18/12/2026) : option (a). `check_conforming_faces` (decode.jl)
+   refuse une face revendiquée par plus de deux cellules ; les bords
+   partiellement tagués restent acceptés. Détail et limites en §11.14.
+ - Critère atteint le 18/12/2026 : `Pkg.test()` 456/456 (4 tests ajoutés),
+   fixtures vertes (aucune n'est rejetée), test négatif en mémoire (trois
+   triangles sur une même arête) qui lève `non-conforming zone`, JuliaC
+   0 erreur `--trim=safe` sur les trois cas (21/22/26 lignes).
 
 Pièges à ne pas réintroduire : ne jamais charger `HDF5.jl` dans le même
 processus que `StaticHDF5` (le binaire ne doit embarquer que `StaticHDF5`) ;
@@ -1063,6 +1090,13 @@ relues dans des ordres différents.
  fixtures plus exigeantes. Détail et recommandations : `§11.11` et le rapport
  `RAPPORT_BUILD_FACES_TRIM.md` du dépôt Bcube.
 
+ **Mise à jour du 18/12/2026.** Résolu côté BcubeCGNS, sans dépendre de la
+ version amont : les unions de types de cellules sont découpées par ordre
+ géométrique (§11.12), donc `_build_faces!` ne voit plus que des unions de 2 à
+ 4 membres et le découpage d'union de Julia s'applique même avec la version
+ simplifiée (`3d468a4`). Mesures à HEAD : 0 erreur `--trim=safe` sur les trois
+ cas.
+
 ### 11.10 J4 : lecteur `@main` compilable (16/12/2026)
 
  Après le correctif amont, la vérification `--trim=safe` des trois cas
@@ -1188,6 +1222,9 @@ Contrôle à implémenter, dans `src/cgns/decode.jl` autour de
    `BC_t` ; une zone sans aucun `BC_t` ne permet pas de distinguer un bord non
    tagué d'une interface non appariée, cas explicitement documenté comme
    supposant la conformité.
+
+   **Abandonné le 18/12/2026** (option (a) retenue, §11.14) : mesuré inapplicable
+   sur les fichiers réels (§11.13). Seul le point 1 est implémenté.
 3. Le coût est celui d'une passe sur les faces de cellules, du même ordre que
    `_build_faces!` ; il peut être factorisé avec le comptage déjà fait pour
    dimensionner les connectivités. Comme il manipule les mêmes types de
@@ -1218,4 +1255,109 @@ planifiés en « Étape 6 » du plan d'exécution J4 (§6). Deux points d'attent
   (16 erreurs `--trim=safe` sur `two_quads` comme sur `mixed_quads_tris`). Le
   détail, les mesures et les options sont dans le rapport du dépôt Bcube
   (`RAPPORT_BUILD_FACES_TRIM.md`).
+
+ **Mise à jour du 18/12/2026.** Le point 1 (face partagée par plus de deux
+ cellules) reste implémentable tel quel. Le point 2, mesuré sur les fixtures,
+ rejette la majorité des fichiers existants : voir §11.13. Le correctif
+ d'inférence de `_build_faces!` n'est plus nécessaire côté amont grâce à §11.12.
+
+### 11.12 Ordre géométrique des cellules : `_build_faces!` levé côté lecteur (18/12/2026)
+
+ Commit `f9ac303`. Le blocage `_build_faces!` (§11.9) est levé dans BcubeCGNS,
+ sans correctif amont. Cause : le nombre de membres de l'union de types de
+ cellules (7 en 2D, 5 en 3D), au-delà de la limite de découpage d'union de
+ Julia (4). Correctif : découper l'union par ordre géométrique.
+
+- `src/common.jl` : `cgns_geometric_order(code)` classe les codes CGNS supportés
+  en trois ordres (3/5/7/10/12/14/17 → 1, 4/6/8/9/11 → 2, 25/26 → 3),
+  `cgns_cell_type(::Val{D}, ::Val{O})` donne l'union correspondante (2 à 4
+  membres), `check_cgns_cell_order` vérifie l'homogénéité, et
+  `cgns_cell_entities(codes, Val(D), ::Val{O}|nothing)` construit le `Vector{T}`
+  typé (`nothing` déduit l'ordre du premier code).
+- Effet : `_build_faces!` reçoit une union de 2 membres en 2D linéaire
+  (`Tri3`/`Quad4`), 3 en 2D quadratique, 2 en 2D cubique, 4 en 3D linéaire
+  (limite exacte de `MAX_UNION_SPLITTING`). Le découpage d'union s'applique donc
+  et `f2n_from_c2n` redevient statique, y compris avec la version simplifiée
+  `3d468a4` (`map` + `SVector`).
+- Contrepartie assumée : une zone qui mélange plusieurs ordres géométriques
+  (`Tri3`+`Quad8`, `Tri6`+`Tri9`, …) est refusée par `ArgumentError` ; les codes
+  hors liste le sont aussi. Changement de comportement à documenter dans
+  `docs/reader-coverage.md` (J7).
+- Test : `test/test_reader_mixed.jl`, testset « Geometric order of selected
+  cells » (éltypes attendus, refus des mélanges dans les deux sens, refus via
+  `read_tree_dim(...; geometric_order = Val(2))`).
+- Mesures à HEAD (Bcube v0.5.0, `f2n_from_c2n` simplifié) : `--trim=safe`
+  0 erreur et sorties identiques (`two_quads` 21 lignes, `mixed_quads_tris` 22,
+  `structured_2d` 26) ; `Pkg.test()` 452/452 ; `test/static_hdf5` 41/41 ;
+  `test/jld2` 3 + 1 broken.
+
+### 11.13 Bords partiellement tagués : mesure sur les fixtures (18/12/2026)
+
+ La règle §11.11 point 2 (« toute face à une seule cellule doit appartenir à un
+ groupe de bord ») suppose que les fichiers taguent tout leur bord. Mesure
+ (faces extérieures non taguées) :
+
+ | fixture | faces extérieures | non taguées |
+ | --- | --- | --- |
+ | `two-quads` | 6 | 5 |
+ | `mixed-quads-tris` | 6 | 4 |
+ | `structured-1d` | 2 | 1 |
+ | `structured-2d` | 8 | 6 |
+ | `structured-3d` | 16 | 14 |
+ | `poly-cubes` | 10 | 8 |
+ | `naca12-eclipps-structured` | 12 298 | 7 178 |
+ | `rectangle_mesh` | 10 | 0 |
+ | `naca12-eclipps-unstructured-multielts` | 121 600 | 0 |
+
+ Conséquence : la règle telle quelle fait échouer 7 fixtures sur 9, dont les
+ trois cas de J4. Un bord non tagué n'est pas distinguable d'une interface à
+ nœud suspendu par simple comptage ; la détection fiable des nœuds suspendus
+ demande un test géométrique (nœud d'une autre face dans l'intérieur relatif de
+ la face), plus coûteux qu'une passe de comptage.
+
+ Le point 1 (face partagée par plus de deux cellules) reste valable et bon
+ marché. Décision à prendre : point 1 seul, point 1 + test géométrique, ou point
+ 2 derrière une option explicite. Aucun code de conformité n'est écrit avant
+ arbitrage.
+
+ Point 1 mesuré séparément (faces de cellules recomptées par ensemble de nœuds,
+ `Bcube.f2n_from_c2n`) : aucune fixture ne partage une face entre plus de deux
+ cellules (`max = 2` partout, jusqu'à 765 824 faces sur
+ `naca12-eclipps-unstructured-multielts`). L'implémenter ne casse donc aucune
+ fixture et ne coûte qu'une passe de comptage.
+
+### 11.14 Contrôle de conformité retenu : option (a) (18/12/2026)
+
+ Décision utilisateur : seul le point 1 de §11.11 est implémenté. Une zone dont
+ une face est revendiquée par plus de deux cellules est refusée ; un bord
+ partiellement tagué reste accepté, et un nœud suspendu n'est pas détecté.
+
+- `src/cgns/decode.jl` : `check_conforming_faces(c2t, c2n)` fait une passe sur
+  les faces de cellules et s'arrête dès qu'une face est vue trois fois
+  (`_count_cell_faces!`). Clés `Vector{Int}` triées (une clé `Tuple` a une
+  longueur runtime, refusée par `--trim=safe`). Appelé dans
+  `_cgns_mesh_to_bcube_mesh` juste après `Bcube.Mesh(...)`, avant
+  `mesh_with_boundaries`.
+- Message : `non-conforming zone: face {1, 2} is shared by at least 3 cells`.
+- Dispatch statique : `cgns_cell_entities` limite l'union à quatre membres au
+  plus, donc `Bcube.f2n_from_c2n` reste spécialisé par type de cellule.
+- Coût : une passe sur les faces de cellules et un dictionnaire de faces
+  (~765 000 faces sur la plus grosse fixture), du même ordre que `_build_faces!`.
+- Tests : `test/test_reader_mixed.jl`, testset « Non-conforming faces » : trois
+  triangles partageant l'arête `{1, 2}`, avec contrôle positif sur deux
+  triangles.
+- Validation : `Pkg.test()` 456/456, checksums VTK inchangés ; `test/static_hdf5`
+  41/41 ; `test/jld2` 3 + 1 broken ; `test/juliac` 0 erreur `--trim=safe` sur les
+  trois cas (21/22/26 lignes).
+
+Limites assumées et suites possibles :
+
+- un nœud suspendu reste invisible : deux cellules voisines décrivent alors deux
+  faces à une seule cellule, indistinguables d'un bord non tagué sans test
+  géométrique (§11.13) ;
+- le cas 3D linéaire utilise une union de quatre membres, à la limite du
+  découpage d'union ; aucun cas JuliaC ne le couvre (les trois cas de J4 sont
+  2D), pas plus que `_build_faces!` dans la même situation ;
+- la restriction d'ordre géométrique (§11.12) reste à documenter dans
+  `docs/reader-coverage.md` (J7).
 

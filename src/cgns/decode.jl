@@ -1666,6 +1666,49 @@ function read_solution(zone, fs, varnames; verbose)
 end
 
 """
+    check_conforming_faces(c2t, c2n)
+
+Reject faces claimed by more than two cells (plan §11.11, point 1).
+
+Bcube identifies a face by its node set and `f2c` only holds two cells, so three
+or more cells sharing one face silently overwrite a neighbour. The check makes
+one pass over the cell faces; `c2t[i]` and `c2n[i]` are the entity and the node
+list of cell `i`, which is exactly what `Bcube.cells` and
+`Bcube.connectivities_indices(mesh, :c2n)` provide.
+
+Faces are keyed by sorted node IDs in a `Vector{Int}` key: a tuple key has a
+runtime length, whose hashing and comparison are dynamic calls that
+`--trim=safe` refuses. The loop stays statically dispatched because
+`cgns_cell_entities` restricts the cell type to a `Union` of at most four
+members, so Julia splits the union and `f2n_from_c2n` is specialized per type.
+"""
+function check_conforming_faces(c2t, c2n)
+    counts = Dict{Vector{Int}, Int}()
+    for i in eachindex(c2t)
+        _count_cell_faces!(counts, c2t[i], c2n[i])
+    end
+    return nothing
+end
+
+"""
+    _count_cell_faces!(counts, cell, nodes)
+
+Add the faces of one cell to `counts` and fail as soon as one face is claimed by
+more than two cells.
+"""
+function _count_cell_faces!(counts, cell, nodes)
+    for f2n in Bcube.f2n_from_c2n(cell, nodes)
+        key = sort!(collect(f2n))
+        seen = get(counts, key, 0) + 1
+        seen <= 2 || error(
+            "non-conforming zone: face {$(join(key, ", "))} is shared by at least $seen cells",
+        )
+        counts[key] = seen
+    end
+    return nothing
+end
+
+"""
     cgns_mesh_to_bcube_mesh(zoneCGNS, ::Val{D}, geometric_order = nothing)
 
 Convert the NamedTuple returned by `read_zone` to a Bcube Mesh, with the cell
@@ -1681,6 +1724,10 @@ Shared family names aggregate nodes and independently resolved patch faces.
 The cell type vector is restricted to dimension `D` and one geometric order.
 The order is detected from the cell codes or checked against the supplied
 `Val` before building the mesh.
+
+A zone in which three or more cells claim the same face is refused by
+`check_conforming_faces` (plan §11.11 point 1); this is the only conformity
+check, a partially tagged boundary is accepted.
 
 The space dimension is the number of coordinate columns; it is not a type
 parameter of the input, so it is dispatched once here (`Node` is an
@@ -1734,6 +1781,10 @@ function _cgns_mesh_to_bcube_mesh(
         absoluteNodeIndices = zoneCGNS.vtx_ln_to_gn,
         absoluteCellIndices = zoneCGNS.cell_ln_to_gn,
     )
+    # Three or more cells sharing one face would silently overwrite the
+    # right-hand cell of `f2c` (plan §11.11 point 1): refuse the zone before
+    # attaching boundaries.
+    check_conforming_faces(Bcube.cells(mesh), Bcube.connectivities_indices(mesh, :c2n))
     # A zone with no BC *records at all* (`nothing`, e.g. the ECLIPPS surface
     # patch built from a BC) is rebuilt exactly like a zone with an empty BC list:
     # the boundaries are always reattached through `mesh_with_boundaries`, so the

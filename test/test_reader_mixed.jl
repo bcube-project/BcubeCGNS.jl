@@ -67,6 +67,23 @@ end
         geometric_order = Val(2),
     )
 end
+@testset "Non-conforming faces" begin
+    # Three triangles sharing edge {1,2} (cells 1-2 are a conforming pair, the
+    # third makes the edge non-manifold). Bcube keys faces by node set and `f2c`
+    # holds two cells, so without the check the third cell would silently
+    # overwrite a neighbour. Node lists are one-based cell connectivities.
+    triangles = [Bcube.Tri3_t(), Bcube.Tri3_t(), Bcube.Tri3_t()]
+    nodes = [[1, 2, 3], [2, 1, 4], [1, 2, 5]]
+    @test isnothing(BcubeCGNS.check_conforming_faces(triangles[1:2], nodes[1:2]))
+    err = try
+        BcubeCGNS.check_conforming_faces(triangles, nodes)
+    catch exception
+        exception
+    end
+    @test err isa ErrorException
+    @test occursin("non-conforming zone", err.msg)
+    @test occursin("shared by at least 3 cells", err.msg)
+end
 @testset "MIXED topology, fields and boundaries" begin
     result = read_file(joinpath(assets_path, "mixed-quads-tris.cgns"); varnames = "*")
     mesh = result.mesh
