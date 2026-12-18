@@ -69,6 +69,12 @@ One behavioural note on `write_object`: a `Vector{String}` is written as
 the extension builds the datatype by hand; a `fixed_length_strings` option on
 `write_object` would remove that duplication.
 
+Random-access update works with what is already exported: `open_file(path,
+READ_WRITE)` plus `h5l_delete`/`h5d_create` cover the CGNS `collection_append`
+path (BcubeCGNS, plan J7), which deletes a dataset and recreates it with the same
+name. The only thing still hand-rolled there is the open/close pairing, which the
+`do`-block `open_file` suggested above would remove.
+
 ## 3. Documentation suggestions
 
 - State which `HDF5_jll` version range is supported: `HDF5_jll = "1"` is very

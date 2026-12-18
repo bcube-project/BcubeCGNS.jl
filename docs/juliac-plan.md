@@ -324,7 +324,7 @@ commit sans autorisation.
 | J4 (compilé lecture) | **Terminé, validé — commité et poussé ; étape 6 traitée (option a)** | Commits `7fd4bf8` (harnais `test/juliac/`, lecteur inférable, contrat des extensions) et `f9ac303` (ordre géométrique des cellules, §11.12). Re-mesuré à HEAD le 18/12/2026 sur la branche Bcube courante (v0.5.0, `f2n_from_c2n` simplifié `3d468a4`) : `--trim=safe` **0 erreur** et sorties identiques — `two_quads` 21 lignes, `mixed_quads_tris` 22, `structured_2d` 26 ; `Pkg.test()` **452/452** (447 + 5 tests d'ordre géométrique), checksums VTK inchangés ; `test/static_hdf5` 41/41 (9 contrôles croisés HDF5.jl sautés hors ligne) ; `test/jld2` 3 + 1 broken. Diagnostic §11.6-§11.8, correctif amont §11.9, correctifs lecteur §11.10, conformité §11.11 et mesure §11.13. **Étape 6 traitée (option a)** : `check_conforming_faces` refuse une face revendiquée par plus de deux cellules (§11.14) ; les bords partiellement tagués restent acceptés. **Attention** : les deux commits sont déjà sur `origin` (contra §0) et le message `wip` reste à réécrire. |
 | J5 (compilé écriture) | **Terminé, validé — commité et poussé (`0542031`)** | Cas `test/juliac/write_rectangle.jl` : `write_file` compilé, 32 → **0** erreur `--trim=safe` après refonte du writer (§11.15). Le binaire écrit son CGNS, le relit et le dump ; `test/juliac/compare_write.jl` décode ensuite les deux fichiers (Julia et binaire) dans un troisième processus et compare les arbres nœud par nœud (152 lignes identiques). Re-mesuré au 18/12/2026 après J6 : cas d'écriture à 28 lignes de dump identiques. `Pkg.test()` 456/456, `test/static_hdf5` 41/41, `test/jld2` 3 + 1 broken, les trois cas de lecture à 21/22/26 lignes. |
 | J6 (Eclipps compilé) | **Terminé, validé — commité et poussé (`b7930ce`)** | Cas JuliaC `extract_eclipps` : `extract_surf_from_eclipps` compilé, **0** erreur `--trim=safe` après spécialisation `Val(D)` de l'extraction (§11.16). Le binaire imprime exactement les lignes de Julia sur les quatre fixtures Eclipps (25 018 / 11 308 / 2 110 / 3 003 lignes). `Pkg.test()` 456/456. Limite : fixtures 3D uniquement, le patch 1D n'est pas couvert par le binaire. |
-| J7 (`collection_append` StaticHDF5) | À faire | Mode `r+` du backend StaticHDF5, ajout d'itérations successives, cas JuliaC d'écriture en deux passes (§6 J7). |
+| J7 (`collection_append` StaticHDF5) | **Terminé, validé côté Julia ; JuliaC bloqué par un régressif Bcube** | Mode `r+` du backend StaticHDF5 (`open_file(READ_WRITE)`), ajout d'itérations, testset « collection append » + contrôle croisé HDF5.jl de l'ajout, cas `test/juliac/append_rectangle.jl`. Correctifs `--trim=safe` du chemin d'ajout 78 → **0** (§11.17). `Pkg.test()` 456/456, `test/static_hdf5` **79/79** (contrôles croisés désormais exécutés), `test/jld2` 3 + 1 broken. **Réserve** : la tête courante de `dev/juliac-trimming-mesh` casse `_var_on_vertices!` (`get_nodes` + `unaliascopy`), donc le cas J5 inchangé échoue à HEAD avec 84 erreurs ; les mesures JuliaC ont été faites avec une copie locale de Bcube portant le correctif d'une ligne. |
 | J8 (doc, CI, nettoyage) | À faire | — |
 
 ### J0 — Socle : découpage cœur / backend (préalable à tout jalon) — TERMINÉ
@@ -723,6 +723,17 @@ tests unitaires, mais pas par le cas compilé.
 Objectif : rendre `Bcube.write_file(...; collection_append = true)` fonctionnel
 et compilable avec `StaticHDF5`, donc lever la décision 8 sur le mode `r+`.
 
+Réalisé (18/12/2026) : le backend StaticHDF5 accepte `:rw`, l'ajout d'itération
+est couvert par `test/static_hdf5` (79/79, contrôles croisés HDF5.jl exécutés) et
+le cas JuliaC `append_rectangle` passe à **0** erreur `--trim=safe`, avec un
+fichier identique à celui de Julia. Détail des correctifs en §11.17.
+**Blocage amont indépendant du dépôt** : la tête courante de
+`dev/juliac-trimming-mesh` rend `Bcube._var_on_vertices!` non compilable
+(`get_nodes(mesh, ::SubArray)` → `unaliascopy`), ce qui casse aussi le cas J5
+inchangé (84 erreurs à HEAD `cccce52`). Les mesures JuliaC ont été faites avec
+une copie locale de Bcube portant le correctif d'une ligne ; à rejouer tel quel
+quand la branche Bcube sera corrigée (§11.17).
+
 État de départ :
 
 - `src/cgns/encode.jl` implémente déjà tout le chemin : `write_file` ouvre le
@@ -742,31 +753,37 @@ et compilable avec `StaticHDF5`, donc lever la décision 8 sur le mode `r+`.
 
 Étapes :
 
-1. `ext/BcubeCGNSStaticHDF5Ext/static_hdf5_ext.jl` : accepter `mode = :rw` par
-   `StaticHDF5.open_file(String(path), StaticHDF5.READ_WRITE)`, conserver
-   l'erreur explicite pour tout autre mode. Mettre à jour l'en-tête du fichier
-   (le mode `r+` n'est plus repoussé) et `docs/statichdf5-proposals.md` si
-   `open_file(READ_WRITE)` doit être remonté.
-2. Vérifier le contrat en mise à jour, sans nouvelle signature :
-   `list_cgns_members` en `H5_INDEX_CRT_ORDER` sur un fichier produit par
-   `create_cgns_file` (l'index existe déjà, §11.4), `read_cgns_attribute` sur un
-   fichier rouvert, `delete_cgns_dataset` puis réécriture de `" data"`
-   (`h5l_delete` + `write_cgns_dataset`). Si une primitive manque vraiment, elle
-   reste dans l'extension, jamais dans le cœur.
-3. Tests `test/static_hdf5/runtests.jl` : écrire un fichier (itération 1), le
-   rouvrir en `:rw`, ajouter l'itération 2, relire les deux solutions et les
-   métadonnées itératives (`TimeValues`, `IterationValues`,
-   `FlowSolutionPointers`), et rejouer le contrôle croisé HDF5.jl existant
-   (sauté hors ligne) sur le fichier ainsi produit.
-4. Cas JuliaC `test/juliac/append_rectangle.jl` : `write_file(..., 1)` puis
-   `write_file(..., 2; collection_append = true)`, relecture et dump canonique.
-   `run.jl` compare binaire vs Julia et, comme en J5, décode les deux fichiers
-   produits nœud par nœud (`compare_write.jl`).
-5. `jlfmt --inplace`, suites complètes, `--trim=safe` 0 erreur sur tous les cas.
+- [x] `ext/BcubeCGNSStaticHDF5Ext/static_hdf5_ext.jl` : `mode = :rw` ouvre par
+      `StaticHDF5.open_file(String(path), StaticHDF5.READ_WRITE)`, tout autre
+      mode lève une erreur explicite ; en-tête du fichier mis à jour. Rien à
+      ajouter dans `docs/statichdf5-proposals.md` : `READ_WRITE` existe en amont.
+- [x] Contrat en mise à jour vérifié sans nouvelle signature :
+      `list_cgns_members` en `H5_INDEX_CRT_ORDER` sur un fichier rouvert,
+      `read_cgns_attribute` après réouverture, `delete_cgns_dataset` puis
+      réécriture de `" data"`. Aucune primitive n'a manqué côté extension.
+- [x] Tests `test/static_hdf5/runtests.jl` : testset « collection append »
+      (itération 1 écrite, fichier rouvert en `:rw`, itération 2 ajoutée, deux
+      `FlowSolution` relues avec `TimeValues`/`IterationValues`/
+      `FlowSolutionPointers`, types `R8`/`I4` et ordre des nœuds vérifiés) et
+      phase (d) du testset « cross-backend on-disk format » qui rejoue le
+      contrôle croisé HDF5.jl sur les deux fichiers ajoutés.
+- [x] Cas JuliaC `test/juliac/append_rectangle.jl` (`write_file(..., 1)` puis
+      `write_file(..., 2; collection_append = true)`, relecture et dump des deux
+      itérations) ; `run.jl` gagne une famille `ALL_APPEND_CASES` et un helper
+      `compare_written_case` partagé avec J5 (même comparaison binaire vs Julia
+      et même décodage des deux fichiers par `compare_write.jl`).
+- [x] `jlfmt --inplace`, suites complètes, `--trim=safe` 0 erreur sur tous les
+      cas **une fois le correctif Bcube appliqué localement** (§11.17).
 
 Critère de sortie : `collection_append = true` réussit sur les deux backends
 HDF5, la suite StaticHDF5 couvre l'ajout d'itération, le binaire compilé écrit
 un fichier identique à celui de Julia, checksums VTK inchangés.
+
+Validation mesurée (18/12/2026) : `Pkg.test()` 456/456, `test/static_hdf5`
+79/79 (contrôles croisés exécutés, ajout compris), `test/jld2` 3 + 1 broken,
+`append_rectangle` 56 lignes de dump identiques et 165 lignes d'arbre
+identiques entre le binaire et Julia. Checksums VTK inchangés (aucun test
+d'écriture VTK modifié).
 
 Points d'attention :
 
@@ -776,7 +793,11 @@ Points d'attention :
   périmètre du jalon.
 - L'ajout d'itération réécrit des datasets complets : le test doit vérifier que
   types (`R8`/`I4`), tailles et ordre des nœuds restent ceux de l'écriture
-  initiale.
+  initiale. C'était faux pour `BaseIterativeData/" data"`, réécrit en `I8` par
+  `length` : corrigé en `Int32` (§11.17).
+- Un dataset réécrit est supprimé puis recréé (`update_cgns_data`), donc son lien
+  passe en fin d'ordre de création, dans les deux backends : le test fige cet
+  ordre plutôt que de le « corriger ».
 - Un fichier externe sans index d'ordre de création retombe sur l'ordre des noms
   (§11.4) : le documenter, ne pas le « corriger » dans ce jalon.
 
@@ -1609,3 +1630,78 @@ compilation a été validée avec le MinGW GCC 14.2.0 livré dans les artefacts
 Julia (`…\.julia\artifacts\<hash>\extracted_files\mingw64\bin`, ajouté au `PATH`,
 `JULIA_CC=gcc`) ; `-fuse-ld=gold` reste inutile avec ce binutils.
 
+### 11.17 J7 : `collection_append` et `--trim=safe` (18/12/2026)
+
+État de départ mesuré dans l'environnement local : à HEAD (`cccce52`), le cas
+d'écriture **J5** (`write_rectangle`, fichier inchangé) échoue avec **84
+erreurs** `--trim=safe`. Le dépôt n'y est pour rien : l'environnement local a été
+ré-résolu le 18/12 à ~11 h et pointe désormais sur la **tête courante** de
+`dev/juliac-trimming-mesh` (arbre `ff1a1174`), dont
+`Bcube.get_nodes(mesh::Mesh, i) = view(mesh.nodes, i)` est appelé par
+`_var_on_vertices!` avec une ligne de connectivité (`SubArray`), ce qui déclenche
+un `invoke` non résoluble dans `Base.unaliascopy` (erreurs #1-#3, pile
+`_var_on_vertices!` → `get_nodes` → `view`). Correctif amont d'une ligne
+(`mesh.nodes[i]` au lieu de `view`, ou `SVector` dans `Connectivity.getindex`).
+Toutes les mesures `--trim=safe` ci-dessous ont donc été faites avec une **copie
+locale de Bcube portant ce correctif** (jamais dans le dépôt ni dans le depot
+Julia) ; avec elle, `write_rectangle` et `append_rectangle` passent à **0
+erreur**.
+
+Correctifs du chemin d'ajout (`src/cgns/encode.jl`), mesurés de 78 → **0**
+erreur une fois Bcube corrigé (le cas d'écriture compile aussi la branche
+`collection_append` de `write_file`, d'où le recouvrement avec J5) :
+
+1. `get_cgns_data_value` renvoyait `Union{String, Vector{Int8/Int32/Int64/
+   Float32/Float64}}` : `it ∈ iterations`, `push!`, `length`, `zeros(eltype(...))`
+   et `update_cgns_data` étaient tous dynamiques. Remplacé par deux lecteurs
+   typés, `get_cgns_integer_data` (`I4`/`I8`, largeur **conservée**) et
+   `get_cgns_real_data` (`R4`/`R8`), plus `read_c1_data` pour les pointeurs `C1`
+   (qui préserve `(32, n)` et `(32, 1, n)` : renvoyer `Array{Int8,N} where N`
+   laissait `size` et les affectations de tranches non résolues). L'attribut
+   `type` est lu par `read_string_attribute` (nouvel `import` dans
+   `src/BcubeCGNS.jl`), sinon l'interpolation du message d'erreur restait
+   dynamique. `get_cgns_type_attr` devient inutile et est supprimé.
+2. `new_data = zeros(eltype(data), ...)` dans `append_to_base_iterative_data` et
+   `append_to_zone_iterative_data` : remplacé par `zeros(Int8, ...)` explicite
+   (même motif que les lecteurs typés).
+3. `verbose && println(...)` dans `append_to_cgns_file` (branche « pas
+   d'itérative data ») : remplacé par `verbose_print`, comme en §11.15.
+4. `update_cgns_data(bid, length(iterations))` écrivait un `Int` (`I8`) par-dessus
+   le `I4` initial : le jeu `" data"` de `BaseIterativeData` changeait de type au
+   premier ajout. Écrit désormais `Int32(length(iterations))`.
+
+Backend StaticHDF5 (`ext/BcubeCGNSStaticHDF5Ext/static_hdf5_ext.jl`) : le mode
+`:rw` ouvre par `StaticHDF5.open_file(path, READ_WRITE)` (déjà disponible en
+amont) et tout autre mode lève une erreur explicite. Aucune primitive du contrat
+n'a manqué : `list_cgns_members` en `H5_INDEX_CRT_ORDER`, `read_cgns_attribute`
+et `delete_cgns_dataset` + `write_cgns_dataset` fonctionnent sur un fichier
+rouvert (`H5Ldelete` puis `H5Dcreate` d'un dataset de même nom). Comme HDF5.jl
+refuse de créer un dataset sur un nom existant (« object already exists »), le
+cœur supprime toujours le lien avant d'écrire (`update_cgns_data`) : les deux
+backends déplacent donc le lien recréé en fin d'ordre de création
+(`BaseIterativeData/" data"` passe en dernier) et le test le vérifie
+explicitement.
+
+Contrôle croisé HDF5.jl (`test/static_hdf5/`) : deux défauts d'environnement
+rendaient le testset « cross-backend on-disk format » systématiquement **sauté**
+(il était donc annoncé « sauté hors ligne » depuis J2 alors qu'il échouait pour
+une autre raison). `package_dir()` retirait trois `dirname` (au lieu de deux) et
+pointait sur le parent du checkout — `Pkg.develop` échouait avec « could not find
+project file » ; et `Pkg.add("Bcube")` résolvait la **release 0.5.0** du registre
+au lieu de la branche, dont l'API `Mesh` diffère (l'écriture HDF5.jl échouait à
+mi-parcours). Les deux copies (`BcubeCGNS` et `Bcube`) sont maintenant
+`develop`ées depuis les répertoires que le processus parent a chargés, ce qui
+permet aussi une résolution hors ligne.
+
+Mesures finales (Julia 1.13.4, Windows) :
+
+- `Pkg.test()` : **456/456**.
+- `test/static_hdf5` : **79/79**, contrôles croisés HDF5.jl **exécutés** (dont
+  l'ajout d'itération comparé backend contre backend : mêmes digests d'arbre).
+- `test/jld2` : 3 pass + 1 broken (inchangé).
+- Cas JuliaC (avec le correctif Bcube local) : `write_rectangle` **0** erreur et
+  `append_rectangle` **0** erreur ; le binaire imprime exactement les lignes de
+  Julia (56 lignes, deux itérations) et `compare_write.jl` décode les deux
+  fichiers en **165 lignes identiques**.
+- Sans le correctif Bcube : 84 erreurs (écriture) et 78 erreurs (ajout, dont les
+  22 du chemin d'ajout propres à J7, désormais corrigées).
