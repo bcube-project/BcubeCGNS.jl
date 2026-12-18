@@ -321,7 +321,7 @@ commit sans autorisation.
 | J2 (StaticHDF5Ext) | **Terminé, validé** | Commit `9994c7e` « Add a StaticHDF5 backend » : extension, suite `test/static_hdf5/` (arbre de référence de 13 fixtures), job CI `static_hdf5`, `docs/statichdf5-proposals.md`. Validation annoncée au commit : 447/447 (HDF5, checksums VTK inchangés) et 50/50 (suite StaticHDF5 avec HDF5.jl disponible). |
 | J3 (bascule Bcube) | **Terminé, validé** | Bcube `dev/juliac-trimming-mesh` épinglé dans `[sources]` ; cœur et tests adaptés aux accesseurs par nom (`boundary_names`/`boundary_nodes`/`boundary_faces`, plus de `Symbol`), constructeur `Mesh` non déprécié, ordre des BC = ordre Bcube (trié). 447/447 (HDF5, checksums VTK inchangés) ; StaticHDF5 41/41 (9 contrôles croisés sautés hors ligne) ; JLD2 3 + 1 broken (inchangé). |
 | J4 (compilé lecture) | **Terminé, validé — commité et poussé ; étape 6 traitée (option a)** | Commits `7fd4bf8` (harnais `test/juliac/`, lecteur inférable, contrat des extensions) et `f9ac303` (ordre géométrique des cellules, §11.12). Re-mesuré à HEAD le 18/12/2026 sur la branche Bcube courante (v0.5.0, `f2n_from_c2n` simplifié `3d468a4`) : `--trim=safe` **0 erreur** et sorties identiques — `two_quads` 21 lignes, `mixed_quads_tris` 22, `structured_2d` 26 ; `Pkg.test()` **452/452** (447 + 5 tests d'ordre géométrique), checksums VTK inchangés ; `test/static_hdf5` 41/41 (9 contrôles croisés HDF5.jl sautés hors ligne) ; `test/jld2` 3 + 1 broken. Diagnostic §11.6-§11.8, correctif amont §11.9, correctifs lecteur §11.10, conformité §11.11 et mesure §11.13. **Étape 6 traitée (option a)** : `check_conforming_faces` refuse une face revendiquée par plus de deux cellules (§11.14) ; les bords partiellement tagués restent acceptés. **Attention** : les deux commits sont déjà sur `origin` (contra §0) et le message `wip` reste à réécrire. |
-| J5 (compilé écriture) | À faire | — |
+| J5 (compilé écriture) | **Terminé, validé — non commité** | Cas `test/juliac/write_rectangle.jl` : `write_file` compilé, 32 → **0** erreur `--trim=safe` après refonte du writer (§11.15). Le binaire écrit son CGNS, le relit et le dump ; `test/juliac/compare_write.jl` décode ensuite les deux fichiers (Julia et binaire) dans un troisième processus et compare les arbres nœud par nœud (152 lignes identiques). `Pkg.test()` 456/456, `test/static_hdf5` 41/41, `test/jld2` 3 + 1 broken, les trois cas de lecture restent à 21/22/26 lignes. |
 | J6 (Eclipps compilé) | À faire | — |
 | J7 (doc, CI, nettoyage) | À faire | — |
 
@@ -642,6 +642,19 @@ processus que `StaticHDF5` (le binaire ne doit embarquer que `StaticHDF5`) ;
 - Validation : binaire écrit un CGNS, relu par Julia + HDF5.jl hors binaire
   et comparé à la référence.
 - Checksums VTK : un seul jeu tant que les sorties sont identiques (réponse 10).
+
+État au 18/12/2026 : **fait, non commité**. Cas `test/juliac/write_rectangle.jl`
+(mesh `rectangle_mesh(3, 2)`, un champ `Temperature` P1 sur les nœuds, itération
+1) : 32 erreurs `--trim=safe` au premier essai, **0** après la refonte du writer
+décrite en §11.15. Le pilote `run.jl` traite désormais deux familles de cas
+(`ALL_CASES` en lecture, `ALL_WRITE_CASES` en écriture) ; pour un cas d'écriture,
+Julia et le binaire écrivent chacun leur fichier, `compare_write.jl` les décode
+dans un troisième processus et compare les arbres (`tree_dump.jl`, 152 lignes
+identiques). `collection_append` reste hors périmètre (J5 bis éventuel).
+La lisibilité HDF5.jl d'un fichier écrit par StaticHDF5 est déjà couverte par le
+testset « cross-backend on-disk format » de `test/static_hdf5` ; elle n'est pas
+rejouée depuis le binaire (HDF5.jl ne peut pas être chargé dans un processus qui
+charge StaticHDF5).
 
 ### J6 — `extract_surf_from_eclipps` compilable
 
@@ -1360,4 +1373,53 @@ Limites assumées et suites possibles :
   2D), pas plus que `_build_faces!` dans la même situation ;
 - la restriction d'ordre géométrique (§11.12) reste à documenter dans
   `docs/reader-coverage.md` (J7).
+
+### 11.15 J5 : writer `--trim=safe` (18/12/2026)
+
+ Premier essai du cas d'écriture compilé : **32 erreurs** `--trim=safe`, toutes
+ dans le chemin `write_file`. Après refonte : **0 erreur**, binaire produit et
+ fichier identique à celui écrit par Julia.
+
+Quatre causes, quatre correctifs :
+
+1. `create_cgns_elements` indexait des `Dict{DataType, ...}` (`typeCount`,
+   `conn`, `offset`) construits à partir de `union_types(...)`. Le hachage d'un
+   objet `DataType` runtime n'est pas résoluble statiquement. Remplacé par des
+   sections pilotées par des `Val` (`map(Val, union_types(...))`) : l'union de
+   types de cellules est découpée (≤ 4 membres, §11.12), donc
+   `count_cells_of_type`, `entity_section_name`, `cgns_element_code_of` et
+   `section_connectivity` sont compilés par type. La connectivité vient de
+   `Bcube.connectivities_indices(mesh, :c2n)` au lieu de `DomainIterator`.
+2. `create_cgns_bcs` itérait `Bcube.boundary_names(mesh)`, un tuple de longueur
+   runtime (élément `Any`) : tout devenait dynamique (nom, chemin, nœud).
+   Remplacé par `String(mesh.bc_names[position])`, comme dans le lecteur
+   (§11.8). Les chemins cessent d'être des `AnnotatedString`, ce qui supprime
+   aussi les erreurs `Core.invoke_in_world` de `String(::SubString{AnnotatedString})`.
+3. `bcube_entity_to_cgns_entity` faisait `BCUBE_ENTITY_TO_CGNS_ENTITY[T]`
+   (`Dict{DataType, Int}`). Remplacé par une chaîne de méthodes
+   `cgns_element_code(::Type{T})` ; le `Dict` reste pour la table inverse et le
+   lecteur.
+4. `verbose && println("...")` déclenchait un `print(::IO, ::String, ::String)`
+   non résolu par le binding de `stdout`. Remplacé par
+   `verbose && verbose_print("...")` (`print(Core.stdout, ...)`, même motif que
+   `test/juliac/report.jl`).
+
+Correctif lecteur associé : `validate_zone_activation` testait
+`isnothing(node_NumberOfZones)`, ce qui laissait `numberOfZones` inféré
+`Union{Nothing, Vector{Int}}` et compilait un `all(f, ::Nothing)` non résoluble ;
+le test porte désormais sur `numberOfZones`. Le chemin n'était atteint que par un
+fichier relu avec `timestep` explicite, d'où sa découverte en J5.
+
+Harnais : `run.jl` sépare `ALL_CASES` (lecture) et `ALL_WRITE_CASES` (écriture),
+extrait la compilation dans `compiled_output` et compare les fichiers produits
+avec `compare_write.jl`. Deux pièges corrigés au passage : `ALL_WRITE_CASES`
+doit être un tuple de `Pair` (`(("écriture" => "fichier"),)`, sinon la boucle
+décompose la chaîne en caractères), et `vcat` sur deux tuples construit un
+vecteur de tuples (utiliser une compréhension pour la liste des cas connus).
+`JULIA_LOAD_PATH` est désormais assemblé avec le séparateur de la plateforme
+(`;` sous Windows), ce qui rend `run.jl` utilisable hors Linux.
+
+Limites : `collection_append` (réouverture d'un fichier existant) n'est pas
+couvert par le cas compilé ; le cas écrit un seul champ nodaux P1 sur un
+maillage 2D de quadrangles.
 

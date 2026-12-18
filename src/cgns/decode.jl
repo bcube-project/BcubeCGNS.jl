@@ -299,8 +299,11 @@ function validate_zone_activation(base, zone, iterative, nsteps, step)
         get_ints(node_NumberOfZones)
     end
 
-    # Check the size of the array `numberOfZones`, it must match `nsteps`
-    if !isnothing(node_NumberOfZones)
+    # Check the size of the array `numberOfZones`, it must match `nsteps`. The
+    # test is on `numberOfZones` and not on the node: testing the node leaves
+    # `numberOfZones` inferred as `Union{Nothing, Vector{Int}}` and compiles an
+    # `all(f, ::Nothing)` branch that `--trim=safe` cannot resolve (plan §11.6).
+    if numberOfZones !== nothing
         (length(numberOfZones) == nsteps && all(n -> n in (0, 1), numberOfZones)) ||
             error("NumberOfZones must contain $nsteps integer counts (zero or one)")
     end

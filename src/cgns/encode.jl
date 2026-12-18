@@ -98,6 +98,19 @@ Return the final component of a CGNS path (used as the node name).
 cgns_member_name(path::AbstractString) = String(last(split(path, '/')))
 
 """
+    verbose_print(message)
+
+Print one progress line of the writer.
+
+`print(Core.stdout, ...)` rather than `println(message)`: the one-argument
+`println` reaches `print(::IO, ::String, ::String)` through the `stdout` global,
+whose binding JuliaC cannot resolve under `--trim=safe` (same reason as
+`test/juliac/report.jl`). Call sites keep the `verbose && ` guard, so the
+message is only built when it is printed.
+"""
+verbose_print(message) = print(Core.stdout, message, "\n")
+
+"""
     get_cgns_label(handler, handle, path)
 
 Return the `label` attribute (a `String`) at `path`, or `nothing` if absent.
@@ -380,7 +393,7 @@ function create_cgns_file(
 
     # Base and zone iterative data
     if it >= 0 && !skip_iterative_data
-        verbose && println("Creating BaseIterativeData and ZoneIterativeData")
+        verbose && verbose_print("Creating BaseIterativeData and ZoneIterativeData")
         create_cgns_base_iterative_data(
             handler,
             handle,
@@ -449,58 +462,98 @@ function create_cgns_elements(
 )
     @assert !write_bnd_faces "not implemented yet"
 
-    verbose && println("Writing elements")
+    verbose && verbose_print("Writing elements")
 
-    # Found the different type of cells in the mesh
-    celltypes = union_types(eltype(Bcube.entities(mesh, :cell)))
+    # Sections are driven by `Val` instances of the concrete cell types present
+    # in the mesh. The mesh holds a `Union` of at most four cell types (plan
+    # §11.12), so iterating that tuple of `Val`s splits the union and every
+    # per-type call below is specialized. Type-keyed dictionaries are avoided on
+    # purpose: a `Dict{DataType, ...}` hashing a runtime type object is a dynamic
+    # call that `--trim=safe` refuses (plan §11.6).
+    sections = map(Val, union_types(eltype(Bcube.entities(mesh, :cell))))
+    cells = Bcube.cells(mesh)
+    c2n = Bcube.connectivities_indices(mesh, :c2n)
 
-    # Count number of elements for each type
-    typeCount = Dict(ct => 0 for ct in celltypes)
-    foreach(ct -> typeCount[typeof(ct)] += 1, Bcube.cells(mesh))
-
-    # Allocate connectivity array for each type
-    conn = Dict(ct => zeros(typeCount[ct], nnodes(ct)) for ct in celltypes)
-    offset = Dict(ct => 1 for ct in celltypes)
-
-    # Fill it
-    for cInfo in Bcube.DomainIterator(CellDomain(mesh))
-        ct = typeof(Bcube.celltype(cInfo))
-        i = offset[ct]
-        conn[ct][i, :] .= Bcube.get_nodes_index(cInfo)
-        offset[ct] += 1
+    # Count the cells of each section. Cells keep their relative order inside a
+    # section, so the element ranges below are contiguous and ordered like the
+    # mesh, exactly as the previous per-type grouping did.
+    counts = Vector{Int}(undef, length(sections))
+    for (i, section) in enumerate(sections)
+        counts[i] = count_cells_of_type(section, cells)
     end
 
     # Create Elements nodes
-    i = 0
-    for ct in celltypes
-        eltsName = string(ct)
-        eltsName = replace(eltsName, "Bcube." => "")
-        eltsName = eltsName[1:(end - 2)]
-        verbose && println("Writing $eltsName")
+    row = 0
+    for (i, section) in enumerate(sections)
+        eltsName = entity_section_name(section)
+        verbose && verbose_print("Writing $eltsName")
         elts = create_cgns_node(
             handler,
             handle,
             cgns_child_path(zone, eltsName),
             "Elements_t";
-            value = Int32[BCUBE_ENTITY_TO_CGNS_ENTITY[ct], 0],
+            value = Int32[cgns_element_code_of(section), 0],
         )
         create_cgns_node(
             handler,
             handle,
             cgns_child_path(elts, "ElementRange"),
             "IndexRange_t";
-            value = Int32[i + 1, i + typeCount[ct]],
+            value = Int32[row + 1, row + counts[i]],
         )
         create_cgns_node(
             handler,
             handle,
             cgns_child_path(elts, "ElementConnectivity"),
             "DataArray_t";
-            value = Int32.(vec(transpose(conn[ct]))),
+            value = section_connectivity(section, cells, c2n, counts[i]),
         )
-        i += typeCount[ct]
+        row += counts[i]
     end
     return nothing
+end
+
+"""
+    count_cells_of_type(::Val{T}, cells)
+
+Number of cells of type `T`. `Val` keeps `T` a type parameter, so the `isa`
+test and the count are compiled for that very type.
+"""
+count_cells_of_type(::Val{T}, cells) where {T} = count(cell -> cell isa T, cells)
+
+"""
+    entity_section_name(::Val{T})
+
+Name of the `Elements_t` section of entity type `T`: the Bcube type name without
+its module and `_t` suffix (`Bcube.Quad4_t` becomes `Quad4`), as before.
+"""
+entity_section_name(::Val{T}) where {T} = chop(String(nameof(T)); tail = 2)
+
+"""
+    cgns_element_code_of(::Val{T})
+
+CGNS element code of entity type `T` (see `cgns_element_code`).
+"""
+cgns_element_code_of(::Val{T}) where {T} = cgns_element_code(T)
+
+"""
+    section_connectivity(::Val{T}, cells, c2n, nrows)
+
+Flat, row-major `Int32` connectivity of the `nrows` cells of type `T`, taken from
+the mesh `c2n` connectivity (cell node indices in cell order).
+
+The subset selection is a static `isa` test inside a union-split loop, so no
+`Dict{DataType, ...}` of per-type buffers is needed.
+"""
+function section_connectivity(::Val{T}, cells, c2n, nrows) where {T}
+    conn = zeros(Int, nrows, nnodes(T))
+    row = 1
+    for i in eachindex(cells)
+        cells[i] isa T || continue
+        conn[row, :] .= c2n[i]
+        row += 1
+    end
+    return Int32.(vec(transpose(conn)))
 end
 
 """
@@ -519,7 +572,12 @@ function create_cgns_bcs(handler, handle, mesh, zone; verbose = false)
         "ZoneBC_t";
         type = "MT",
     )
-    for (position, name) in enumerate(boundary_names(mesh))
+    for position in 1:Bcube.nboundaries(mesh)
+        # Names are read position by position: `Bcube.boundary_names(mesh)` is a
+        # tuple of runtime length whose element type is `Any` here, which makes
+        # every downstream call (path, node name, attribute) dynamic
+        # (`--trim=safe`, plan §11.8).
+        name = String(mesh.bc_names[position])
         bcnodes = Bcube.boundary_nodes(mesh, position)
         bc = create_cgns_node(
             handler,
@@ -564,7 +622,7 @@ function create_flow_solutions(
     verbose = false,
 )
     if valtype(data) <: Dict
-        verbose && println("Named FlowSolution(s) detected")
+        verbose && verbose_print("Named FlowSolution(s) detected")
         for (fname, _data) in data
             create_flow_solutions(
                 handler,
@@ -670,7 +728,7 @@ function create_flow_solution(
 )
     isempty(data) && return nothing
 
-    verbose && println("Writing FlowSolution '$fname'")
+    verbose && verbose_print("Writing FlowSolution '$fname'")
 
     # Try to get an existing node. If it exists and append=true,
     # an error is raised.
@@ -848,7 +906,7 @@ function append_to_base_iterative_data(
 
     # Check if node exists, if not -> create it
     if isnothing(bid)
-        verbose && println("BaseIterativeData not found, creating it")
+        verbose && verbose_print("BaseIterativeData not found, creating it")
         return create_cgns_base_iterative_data(
             handler,
             handle,
@@ -915,7 +973,7 @@ function create_cgns_zone_iterative_data(handler, handle, zone, it; verbose)
             break
         end
     end
-    verbose && println("Attaching iteration $it to FlowSolution '$fsname'")
+    verbose && verbose_print("Attaching iteration $it to FlowSolution '$fsname'")
 
     # Create node
     zid = create_cgns_node(
@@ -958,7 +1016,7 @@ function append_to_zone_iterative_data(handler, handle, zone, it; verbose)
             break
         end
     end
-    verbose && println("Attaching iteration $it to FlowSolution '$fsname'")
+    verbose && verbose_print("Attaching iteration $it to FlowSolution '$fsname'")
 
     # Get ZoneIterativeData node (or create it)
     zid = get_cgns_child(handler, handle, zone; type = "ZoneIterativeData_t")

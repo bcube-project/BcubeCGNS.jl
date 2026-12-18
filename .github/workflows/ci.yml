@@ -169,11 +169,13 @@ jobs:
         run: |
           julia --startup-file=no --project=test/static_hdf5 test/static_hdf5/runtests.jl
 
-  # JuliaC build (plan J4, §9.1). Compiles a few read-only case scripts with
-  # `--trim=safe`, runs each binary and compares its output to the same script
-  # run by Julia. Linux only, like the StaticHDF5 job; the case scripts load
-  # StaticHDF5 and never HDF5.jl (plan decision #3). Compilation is serial, one
-  # process at a time (`JULIA_NUM_PRECOMPILE_TASKS=1`).
+  # JuliaC build (plan J4 read cases, J5 write case, §9.1). Compiles a few case
+  # scripts with `--trim=safe`, runs each binary and compares its output to the
+  # same script run by Julia. The write case also has its produced CGNS file
+  # decoded by a third process and compared tree by tree (`compare_write.jl`).
+  # Linux only, like the StaticHDF5 job; the case scripts load StaticHDF5 and
+  # never HDF5.jl (plan decision #3). Compilation is serial, one process at a
+  # time (`JULIA_NUM_PRECOMPILE_TASKS=1`).
   juliac:
     name: JuliaC trimming - ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

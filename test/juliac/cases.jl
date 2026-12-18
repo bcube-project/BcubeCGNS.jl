@@ -47,18 +47,20 @@ entity_type_name(::Bcube.Penta6_t) = "Penta6_t"
 entity_type_name(::Bcube.Hexa8_t) = "Hexa8_t"
 
 """
-    dump_case(filepath)
+    dump_case(filepath; timestep = nothing)
 
 Read one single-zone CGNS file through the StaticHDF5 backend and print the
-canonical dump described above.
+canonical dump described above. `timestep` is forwarded to `read_file_dim`; the
+write case needs it because writing iteration 1 makes the file time-dependent.
 """
-function dump_case(filepath)
+function dump_case(filepath; timestep = nothing)
     result = BcubeCGNS.read_file_dim(
         HANDLER,
         filepath,
         DIM;
         geometric_order = Val(1),
         varnames = "*",
+        timestep = timestep,
     )
     mesh = result.mesh
     c2n = Bcube.connectivities_indices(mesh, :c2n)

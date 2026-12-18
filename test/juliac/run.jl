@@ -1,5 +1,5 @@
-# JuliaC driver: compile a few read-only BcubeCGNS cases and compare the binary
-# with the same script run by Julia (plan §6 J4, §9.1).
+# JuliaC driver: compile a few BcubeCGNS cases and compare the binary with the
+# same script run by Julia (plan §6 J4 read cases, §6 J5 write case).
 #
 # JuliaC is installed in a throwaway project, so the test environment itself
 # (`test/juliac/Project.toml`) keeps only what the case scripts need. The
@@ -19,6 +19,12 @@ ALL_CASES = (
     "structured_2d" => "structured-2d.cgns",
 )
 
+# Write cases (J5): the script writes the CGNS file named by its only argument,
+# reads it back and prints the same canonical dump. `run.jl` also decodes the
+# reference and the compiled file with `compare_write.jl` (StaticHDF5 in a third
+# process), so the on-disk layout is compared node by node.
+ALL_WRITE_CASES = (("write_rectangle" => "rectangle.cgns"),)
+
 # Iterating on one case is the common loop while fixing trim errors, so
 # `BCUBECGNS_JULIAC_CASES=two_quads,mixed_quads_tris` restricts the run. Empty
 # (the default, and what CI uses) keeps every case.
@@ -26,9 +32,19 @@ function selected_cases()
     select = strip(get(ENV, "BCUBECGNS_JULIAC_CASES", ""))
     isempty(select) && return ALL_CASES
     wanted = String.(split(select, ','))
-    unknown = setdiff(wanted, first.(ALL_CASES))
+    known = String[first(case) for case in (ALL_CASES..., ALL_WRITE_CASES...)]
+    unknown = setdiff(wanted, known)
     isempty(unknown) || error("Unknown JuliaC case(s): $(join(unknown, ", "))")
     return Tuple(case for case in ALL_CASES if first(case) in wanted)
+end
+
+# Same selection rule for the write cases, so
+# `BCUBECGNS_JULIAC_CASES=write_rectangle` skips the read cases.
+function selected_write_cases()
+    select = strip(get(ENV, "BCUBECGNS_JULIAC_CASES", ""))
+    isempty(select) && return ALL_WRITE_CASES
+    wanted = String.(split(select, ','))
+    return Tuple(case for case in ALL_WRITE_CASES if first(case) in wanted)
 end
 
 """
@@ -64,14 +80,41 @@ function compare(reference, compiled)
     return length(reference)
 end
 
+"""
+    compiled_output(case, script, argument, compiler_julia, compiler_project)
+
+Compile `script` with `--trim=safe` in a throwaway directory and return the
+canonical output of the bundled binary called with the single `argument`.
+
+The binary gets its own depot (`bundle/share/julia`); no path is baked into the
+executable, so the same compiled case can be called on any file.
+"""
+function compiled_output(case, script, argument, compiler_julia, compiler_project)
+    return mktempdir(compiler_project; prefix = "$case-") do work
+        command = `$compiler_julia -e 'using JuliaC; JuliaC.main(ARGS)' --
+            --trim=safe --output-exe $case --bundle bundle --project $SUITE $script`
+        run(Cmd(command; dir = work))
+
+        # The bundle layout used by Bcube's `test/juliac/run.jl`.
+        bundle = joinpath(work, "bundle")
+        executable = joinpath(bundle, "bin", case)
+        depot = joinpath(bundle, "share", "julia")
+        canonical(
+            read(addenv(`$executable $argument`, "JULIA_DEPOT_PATH" => depot), String),
+        )
+    end
+end
+
 function @main(args::Vector{String})
     # JuliaC 0.3.12 targets the Julia 1.13 line; refuse other versions instead
     # of failing later inside the compiler.
     (VERSION.major == 1 && VERSION.minor == 13) ||
         error("Expected Julia 1.13.x, got $VERSION")
     ENV["JULIA_NUM_PRECOMPILE_TASKS"] = "1"
-    # Drop any user load path: the comparison must only see this project.
-    ENV["JULIA_LOAD_PATH"] = "@:@stdlib"
+    # Drop any user load path: the comparison must only see this project. The
+    # separator is platform specific: `@:@stdlib` is POSIX and fails on Windows,
+    # where `using Pkg` cannot be found in the subprocesses.
+    ENV["JULIA_LOAD_PATH"] = string("@", Sys.iswindows() ? ";" : ":", "@stdlib")
 
     julia = `$(Base.julia_cmd()) --startup-file=no`
     reference_julia = `$julia --project=$SUITE`
@@ -92,24 +135,51 @@ function @main(args::Vector{String})
 
             # Reference: the same script, same project, plain Julia.
             reference = canonical(read(`$reference_julia $script $asset`, String))
-
-            compiled = mktempdir(compiler_project; prefix = "$case-") do work
-                command = `$compiler_julia -e 'using JuliaC; JuliaC.main(ARGS)' --
-                    --trim=safe --output-exe $case --bundle bundle --project $SUITE $script`
-                run(Cmd(command; dir = work))
-
-                # The bundle layout used by Bcube's `test/juliac/run.jl`.
-                bundle = joinpath(work, "bundle")
-                executable = joinpath(bundle, "bin", case)
-                depot = joinpath(bundle, "share", "julia")
-                canonical(
-                    read(addenv(`$executable $asset`, "JULIA_DEPOT_PATH" => depot), String),
-                )
-            end
+            compiled =
+                compiled_output(case, script, asset, compiler_julia, compiler_project)
 
             count = compare(reference, compiled)
             println("$case: $count lines matched")
             flush(stdout)
+        end
+
+        for (case, filename) in selected_write_cases()
+            println("Checking $case")
+            flush(stdout)
+            script = joinpath(SUITE, "$case.jl")
+            compare_script = joinpath(SUITE, "compare_write.jl")
+
+            mktempdir(; prefix = "bcubecgns-juliac-$case-") do work
+                reference_file = joinpath(work, "julia-$filename")
+                compiled_file = joinpath(work, "compiled-$filename")
+
+                # Reference: writes its file, reads it back, dumps the values.
+                reference =
+                    canonical(read(`$reference_julia $script $reference_file`, String))
+                compiled = compiled_output(
+                    case,
+                    script,
+                    compiled_file,
+                    compiler_julia,
+                    compiler_project,
+                )
+                count = compare(reference, compiled)
+
+                # Both files must decode to the same tree: same children, labels,
+                # value types and values. Decoding happens in a third process, so
+                # the check does not depend on the binary's own reader.
+                for file in (reference_file, compiled_file)
+                    isfile(file) || error("Expected $file to be written")
+                end
+                summary = read(
+                    `$reference_julia $compare_script $reference_file $compiled_file`,
+                    String,
+                )
+                print(summary)
+
+                println("$case: $count lines matched, written CGNS identical on disk")
+                flush(stdout)
+            end
         end
     end
     return 0

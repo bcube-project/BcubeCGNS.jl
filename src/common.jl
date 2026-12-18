@@ -23,8 +23,35 @@ const BCUBE_ENTITY_TO_CGNS_ENTITY = Dict(
 const CGNS_ENTITY_TO_BCUBE_ENTITY = Dict(v => k for (k, v) in BCUBE_ENTITY_TO_CGNS_ENTITY)
 
 function bcube_entity_to_cgns_entity(::T) where {T <: Bcube.AbstractEntityType}
-    BCUBE_ENTITY_TO_CGNS_ENTITY[T]
+    cgns_element_code(T)
 end
+
+"""
+    cgns_element_code(::Type{T})
+
+CGNS element code of the Bcube entity type `T`.
+
+An explicit branch chain rather than the `BCUBE_ENTITY_TO_CGNS_ENTITY` lookup:
+the dictionary stays for the reverse mapping and for literal types, but a
+`Dict{DataType, Int}` lookup on a runtime type object is a dynamic call that
+`--trim=safe` refuses (plan §11.6). The writer reaches this function with `T`
+bound as a type parameter (see `cgns_element_code_of`).
+"""
+cgns_element_code(::Type{Bcube.Node_t}) = 2
+cgns_element_code(::Type{Bcube.Bar2_t}) = 3
+cgns_element_code(::Type{Bcube.Bar3_t}) = 4
+cgns_element_code(::Type{Bcube.Tri3_t}) = 5
+cgns_element_code(::Type{Bcube.Tri6_t}) = 6
+cgns_element_code(::Type{Bcube.Tri9_t}) = 25
+cgns_element_code(::Type{Bcube.Tri10_t}) = 26
+cgns_element_code(::Type{Bcube.Quad4_t}) = 7
+cgns_element_code(::Type{Bcube.Quad8_t}) = 8
+cgns_element_code(::Type{Bcube.Quad9_t}) = 9
+cgns_element_code(::Type{Bcube.Tetra4_t}) = 10
+cgns_element_code(::Type{Bcube.Tetra10_t}) = 11
+cgns_element_code(::Type{Bcube.Pyra5_t}) = 12
+cgns_element_code(::Type{Bcube.Penta6_t}) = 14
+cgns_element_code(::Type{Bcube.Hexa8_t}) = 17
 
 """
     cgns_entity_to_bcube_entity(code::Integer)
