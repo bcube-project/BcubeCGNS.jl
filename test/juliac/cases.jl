@@ -47,22 +47,21 @@ entity_type_name(::Bcube.Penta6_t) = "Penta6_t"
 entity_type_name(::Bcube.Hexa8_t) = "Hexa8_t"
 
 """
-    dump_case(filepath; timestep = nothing)
+    dump_mesh(mesh, data)
 
-Read one single-zone CGNS file through the StaticHDF5 backend and print the
-canonical dump described above. `timestep` is forwarded to `read_file_dim`; the
-write case needs it because writing iteration 1 makes the file time-dependent.
+Print the canonical dump of one decoded mesh and its field payload.
+
+Shared by `dump_case` (whole-file reads) and the Eclipps case (a surface patch
+extracted from a 3D zone, plan §6 J6), so both families are compared with the
+same text on the Julia and JuliaC sides. `data` may be `nothing` for a mesh-only
+read.
+
+Boundary groups are listed in Bcube's order (names sorted when the mesh is
+built), so the dump also pins the J3 naming/order decision. Names are read
+position by position: `Bcube.boundary_names(mesh)` converts a tuple of runtime
+length and is not trimmable (plan §11.8).
 """
-function dump_case(filepath; timestep = nothing)
-    result = BcubeCGNS.read_file_dim(
-        HANDLER,
-        filepath,
-        DIM;
-        geometric_order = Val(1),
-        varnames = "*",
-        timestep = timestep,
-    )
-    mesh = result.mesh
+function dump_mesh(mesh, data)
     c2n = Bcube.connectivities_indices(mesh, :c2n)
 
     report("ncells", (ncells(mesh),))
@@ -80,10 +79,6 @@ function dump_case(filepath; timestep = nothing)
     report("absolute node indices", Bcube.get_absolute_node_indices(mesh))
     report("absolute cell indices", Bcube.get_absolute_cell_indices(mesh))
 
-    # Boundary groups are listed in Bcube's order (names sorted when the mesh is
-    # built), so the dump also pins the J3 naming/order decision. Names are read
-    # position by position: `Bcube.boundary_names(mesh)` converts a tuple of
-    # runtime length and is not trimmable (plan §11.8).
     for i in 1:Bcube.nboundaries(mesh)
         name = String(mesh.bc_names[i])
         report("boundary $i name", (name,))
@@ -91,15 +86,37 @@ function dump_case(filepath; timestep = nothing)
         report("boundary $i faces", Bcube.boundary_faces(mesh, i))
     end
 
-    # `result.data` is a `Dict`; sort everything so the output is deterministic
+    isnothing(data) && return nothing
+
+    # `data` is a `Dict`; sort everything so the output is deterministic
     # and does not depend on hash iteration order.
-    for solution in sort!(collect(keys(result.data)))
+    for solution in sort!(collect(keys(data)))
         report("solution $solution", ())
-        for variable in sort!(collect(keys(result.data[solution])))
-            values = Bcube.get_values(result.data[solution][variable])
+        for variable in sort!(collect(keys(data[solution])))
+            values = Bcube.get_values(data[solution][variable])
             report("$solution/$variable", values)
         end
     end
+    return nothing
+end
+
+"""
+    dump_case(filepath; timestep = nothing)
+
+Read one single-zone CGNS file through the StaticHDF5 backend and print the
+canonical dump described above. `timestep` is forwarded to `read_file_dim`; the
+write case needs it because writing iteration 1 makes the file time-dependent.
+"""
+function dump_case(filepath; timestep = nothing)
+    result = BcubeCGNS.read_file_dim(
+        HANDLER,
+        filepath,
+        DIM;
+        geometric_order = Val(1),
+        varnames = "*",
+        timestep = timestep,
+    )
+    dump_mesh(result.mesh, result.data)
     return nothing
 end
 

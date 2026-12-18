@@ -48,12 +48,24 @@ claimed as a complete ECLIPPS specification.
 
 ## Public API decisions
 
-`extract_surf_from_eclipps(path, name; verbose=false, timestep=nothing)` retains
+`extract_surf_from_eclipps(path, name; verbose=false, timestep=nothing,
+geometric_order=nothing)` retains
 `(; mesh, data, refState)` and `data[dataset][variable]` wrappers. Reference
 scalars retain the existing scalar return representation. Artificial contiguous
 mesh global IDs and valid existing fixture output are preserved. `timestep`
 is an additive keyword with the general reader's explicit one-based stored-step
 semantics; iterative grids cannot be read accidentally without selection.
+`geometric_order = Val(O)` mirrors `Bcube.read_file`: it declares the order of
+the extracted surface cells and specializes the patch decoder. Extracted arrays
+are promoted to `Float64` (as coordinates already were), so `R4`/`I4` datasets
+keep their values but not their stored element type.
+
+Two compiled entry points exist for the JuliaC cases (`test/juliac/`):
+`extract_surf_from_eclipps(handler, path, name; ...)` bypasses the
+filename-to-handler resolution, and
+`extract_surf_from_eclipps_dim(handler, path, name, Val(D); ...)` additionally
+checks the zone topological dimension instead of branching on it at run time.
+Both return the same NamedTuple as the public method.
 
 The flat data dictionary cannot encode both a Dirichlet and a Neumann variable
 with the same name. Such a collision now raises an error instead of silently

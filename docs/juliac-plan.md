@@ -25,14 +25,14 @@ ajustements de détail au fil des jalons. Ce document est la référence du plan
 
 | # | Sujet | Décision |
 | --- | --- | --- |
-| 1 | Ordre des jalons | J1 `HDF5Ext` + `JLD2Ext`, J2 `StaticHDF5Ext` (lecture/écriture), J3 bascule Bcube `dev/juliac-trimming-mesh` + inventaire des régressions, J4 compilé en lecture, J5 compilé en écriture, J6 Eclipps compilé, J7 documentation/CI/nettoyage (§6) |
+| 1 | Ordre des jalons | J1 `HDF5Ext` + `JLD2Ext`, J2 `StaticHDF5Ext` (lecture/écriture), J3 bascule Bcube `dev/juliac-trimming-mesh` + inventaire des régressions, J4 compilé en lecture, J5 compilé en écriture, J6 Eclipps compilé, J7 `collection_append` StaticHDF5 (décision 23), J8 documentation/CI/nettoyage (§6) |
 | 2 | Architecture | Option A : extensions Julia |
 | 3 | HDF5 + StaticHDF5 co-présents | **Erreur explicite** au chargement |
 | 4 | Couche fichier | Handle bas niveau piloté par le cœur |
 | 5 | StaticHDF5 | **Pas de fork** ; le manque est implémenté dans `ext/BcubeCGNSStaticHDF5Ext.jl` au-dessus de `StaticHDF5.API` ; propositions finales à gbaraldi (§10) |
 | 6 | `write_file` JLD2 | **Reste un stub** `error("not implemented yet")` |
 | 7 | Nommage décodage/encodage | Noms `hdf5_to_node`/`node_to_hdf5` conservés, privés, utilisés uniquement au plus haut niveau |
-| 8 | `collection_append` StaticHDF5 | **Repoussé** |
+| 8 | `collection_append` StaticHDF5 | **Repoussé de J2** ; repris comme jalon dédié J7 (décision 23) |
 | 9 | Scripts JuliaC | **Pas d'exemples** : cas de test dans `test/` + workflow GitHub de compilation |
 | 10 | Checksums VTK | **Un seul jeu** tant que les sorties sont identiques |
 | 11 | CI | Un job par backend |
@@ -50,6 +50,7 @@ ajustements de détail au fil des jalons. Ce document est la référence du plan
 | 20 | CI StaticHDF5 | Linux seulement |
 | 21 | Version | Reste `0.2.0` (jamais publiée) |
 | 22 | Branche / commits / push | Voir §0 |
+| 23 | Jalon `collection_append` | Ajouté entre J6 et la documentation (demande utilisateur du 18/12/2026) : mode `r+` du backend StaticHDF5, écriture d'itérations successives et cas JuliaC correspondant. L'ancien jalon documentation devient J8. |
 
 ## 1. Objectif résumé
 
@@ -141,7 +142,7 @@ remonter à gbaraldi est tenue en §10 et livrée en fin de chantier.
 | Ordre des liens (`track_order = true`) | `h5p_set_link_creation_order` présent | `cgns_create_file`/`cgns_create_group` avec GCPL |
 | Accès à la version libhdf5 (`HDF5.libversion`) | `h5_get_libversion` présent | `cgns_libversion()` |
 | Détection du format natif float (`H5T_NATIVE_FLOAT` vs IEEE) | `H5T_NATIVE_FLOAT`, `H5T_IEEE_F32LE`, etc. dans `API` | `cgns_native_float_format()` |
-| Mode `r+` (append) | `READ_WRITE` présent | **Repoussé** (réponse 8) |
+| Mode `r+` (append) | `READ_WRITE` présent | **Jalon J7** (décision 23) |
 | Lecture d'attributs de longueur fixe | `read_object` gère les datasets chaîne fixe ; aucune lecture d'attribut | Traité par `cgns_read_attribute` |
 | Fermeture / finalisation | `close_file`, `close_group` manuels (pas de `do`-block) | Wrapper `try/finally` dans les fonctions de l'extension |
 
@@ -322,8 +323,9 @@ commit sans autorisation.
 | J3 (bascule Bcube) | **Terminé, validé** | Bcube `dev/juliac-trimming-mesh` épinglé dans `[sources]` ; cœur et tests adaptés aux accesseurs par nom (`boundary_names`/`boundary_nodes`/`boundary_faces`, plus de `Symbol`), constructeur `Mesh` non déprécié, ordre des BC = ordre Bcube (trié). 447/447 (HDF5, checksums VTK inchangés) ; StaticHDF5 41/41 (9 contrôles croisés sautés hors ligne) ; JLD2 3 + 1 broken (inchangé). |
 | J4 (compilé lecture) | **Terminé, validé — commité et poussé ; étape 6 traitée (option a)** | Commits `7fd4bf8` (harnais `test/juliac/`, lecteur inférable, contrat des extensions) et `f9ac303` (ordre géométrique des cellules, §11.12). Re-mesuré à HEAD le 18/12/2026 sur la branche Bcube courante (v0.5.0, `f2n_from_c2n` simplifié `3d468a4`) : `--trim=safe` **0 erreur** et sorties identiques — `two_quads` 21 lignes, `mixed_quads_tris` 22, `structured_2d` 26 ; `Pkg.test()` **452/452** (447 + 5 tests d'ordre géométrique), checksums VTK inchangés ; `test/static_hdf5` 41/41 (9 contrôles croisés HDF5.jl sautés hors ligne) ; `test/jld2` 3 + 1 broken. Diagnostic §11.6-§11.8, correctif amont §11.9, correctifs lecteur §11.10, conformité §11.11 et mesure §11.13. **Étape 6 traitée (option a)** : `check_conforming_faces` refuse une face revendiquée par plus de deux cellules (§11.14) ; les bords partiellement tagués restent acceptés. **Attention** : les deux commits sont déjà sur `origin` (contra §0) et le message `wip` reste à réécrire. |
 | J5 (compilé écriture) | **Terminé, validé — non commité** | Cas `test/juliac/write_rectangle.jl` : `write_file` compilé, 32 → **0** erreur `--trim=safe` après refonte du writer (§11.15). Le binaire écrit son CGNS, le relit et le dump ; `test/juliac/compare_write.jl` décode ensuite les deux fichiers (Julia et binaire) dans un troisième processus et compare les arbres nœud par nœud (152 lignes identiques). `Pkg.test()` 456/456, `test/static_hdf5` 41/41, `test/jld2` 3 + 1 broken, les trois cas de lecture restent à 21/22/26 lignes. |
-| J6 (Eclipps compilé) | À faire | — |
-| J7 (doc, CI, nettoyage) | À faire | — |
+| J6 (Eclipps compilé) | **Terminé, validé — non commité** | Cas JuliaC `extract_eclipps` : `extract_surf_from_eclipps` compilé, **0** erreur `--trim=safe` après spécialisation `Val(D)` de l'extraction (§11.16). Le binaire imprime exactement les lignes de Julia sur les quatre fixtures Eclipps (25 018 / 11 308 / 2 110 / 3 003 lignes). `Pkg.test()` 456/456. Limite : fixtures 3D uniquement, le patch 1D n'est pas couvert par le binaire. |
+| J7 (`collection_append` StaticHDF5) | À faire | Mode `r+` du backend StaticHDF5, ajout d'itérations successives, cas JuliaC d'écriture en deux passes (§6 J7). |
+| J8 (doc, CI, nettoyage) | À faire | — |
 
 ### J0 — Socle : découpage cœur / backend (préalable à tout jalon) — TERMINÉ
 
@@ -430,7 +432,8 @@ cycle JuliaC.
   `ext/BcubeCGNSStaticHDF5Ext.jl` au-dessus de `StaticHDF5.API` :
   attribution/datatype chaîne fixe, `delete_object` local, création avec
   ordre des liens, `libversion`, format natif (§3.1).
-- `collection_append` repoussé (réponse 8) : `write_file` en mode `"w"`
+- `collection_append` repoussé en J2 (réponse 8) puis repris comme jalon dédié
+  J7 (décision 23). Tant que J7 n'est pas livré, `write_file` en mode `"w"`
   uniquement ; le mode append lève une erreur explicite si demandé.
 - Tests statiques : lecture de toutes les fixtures et équivalence des arbres
   décodés avec HDF5.jl ; écriture puis relecture par HDF5.jl.
@@ -650,7 +653,8 @@ décrite en §11.15. Le pilote `run.jl` traite désormais deux familles de cas
 (`ALL_CASES` en lecture, `ALL_WRITE_CASES` en écriture) ; pour un cas d'écriture,
 Julia et le binaire écrivent chacun leur fichier, `compare_write.jl` les décode
 dans un troisième processus et compare les arbres (`tree_dump.jl`, 152 lignes
-identiques). `collection_append` reste hors périmètre (J5 bis éventuel).
+identiques). `collection_append` reste hors périmètre de J5 et devient le jalon
+J7 (décision 23).
 La lisibilité HDF5.jl d'un fichier écrit par StaticHDF5 est déjà couverte par le
 testset « cross-backend on-disk format » de `test/static_hdf5` ; elle n'est pas
 rejouée depuis le binaire (HDF5.jl ne peut pas être chargé dans un processus qui
@@ -658,11 +662,125 @@ charge StaticHDF5).
 
 ### J6 — `extract_surf_from_eclipps` compilable
 
-- Recâbler l'extraction Eclipps sur le contrat du cœur (`open_cgns_file`).
-- Validation : comparaison binaire vs Julia sur les 4 fixtures VTK acceptées +
-  les fixtures littérales Eclipps.
+Objectif : ajouter un cas JuliaC d'extraction Eclipps et amener la vérification
+`--trim=safe` à 0 erreur, sans changer le comportement de l'extraction.
 
-### J7 — Documentation, CI et nettoyage
+Réalisé (18/12/2026) : `--trim=safe` **0 erreur**, binaire produit et sorties
+identiques à Julia sur les quatre fixtures VTK. Détail des correctifs en §11.16.
+L'ouverture du fichier était déjà sur le contrat du cœur depuis J0
+(`open_cgns_file` / `hdf5_to_node` / `close_cgns_file` dans un `finally`).
+
+- [x] Entrée « handler-first » : `extract_surf_from_eclipps(handler, filepath,
+      bcnames; verbose, timestep, geometric_order)` dans `src/cgns/eclipps.jl`,
+      sur le modèle de
+      `read_cgns_file(handler, filename)` / `read_file_dim(handler, path, Val(D))`.
+      La méthode publique à deux arguments résout le handler par
+      `Bcube._filename_to_handler` puis délègue : c'est ce `Val` construit depuis
+      un `Symbol` runtime que `--trim=safe` refuse (même raison que pour
+      `read_file`/`write_file`, §11.8).
+- [x] Entrée spécialisée `extract_surf_from_eclipps_dim(handler, filepath,
+      bcnames, ::Val{D})` : **vérifie** que la base est de dimension `D` au lieu
+      de choisir une branche à l'exécution, puis appelle
+      `extract_eclipps_tree_dim`. `extract_eclipps_tree` conserve la sélection
+      runtime (`Val(2)`/`Val(3)`) pour l'API non compilée.
+- [x] Ordre géométrique déclaré : `geometric_order` est transmis à
+      `cgns_mesh_to_bcube_mesh`, comme `Bcube.read_file`. C'est lui qui fixe le
+      type de cellule du patch dans le binaire (`Val(1)` pour les fixtures).
+- [x] Extraction partagée du dump : `test/juliac/cases.jl` garde `dump_case`
+      (lecture complète) et expose `dump_mesh(mesh, data)`, réutilisé par
+      `dump_eclipps` (patch de surface : mêmes compteurs, coordonnées, types de
+      cellules, connectivité, indices absolus, groupes de bord, données triées).
+- [x] Cas `test/juliac/extract_eclipps.jl` : `@main` prenant le fichier et le nom
+      de BC en arguments, `using StaticHDF5` pour charger l'extension, appel
+      `extract_surf_from_eclipps_dim(HANDLER, path, bcname, Val(3);
+      geometric_order = Val(1))` puis `dump_eclipps`.
+- [x] Pilote `run.jl` : troisième famille de cas (`ECLIPPS_CASE` +
+      `ALL_ECLIPPS_CASES`, deux arguments passés au binaire et à la référence
+      Julia) ; `with_compiled` compile **une fois** et rappelle le binaire par
+      fixture ; `BCUBECGNS_JULIAC_CASES=extract_eclipps` sélectionne la famille
+      comme les deux autres.
+- [x] Corriger les erreurs `--trim=safe` révélées (§11.16) sans modifier les
+      valeurs produites.
+- [x] `jlfmt --inplace` sur les fichiers touchés.
+
+Validation :
+
+- `test/juliac/run.jl` (`BCUBECGNS_JULIAC_CASES=extract_eclipps`) : le binaire
+  imprime exactement les lignes de Julia pour les quatre fixtures VTK acceptées
+  — `naca12-eclipps-unstructured` / `WALL` (25 018 lignes),
+  `naca12-eclipps-structured` / `WALL1` (11 308),
+  `RG-15-eclipps-unstructured` / `AEROFOIL` (2 110),
+  `naca12-eclipps-unstructured-multielts` / `WALL` (3 003).
+- `Pkg.test()` 456/456 (dont `test_reader_eclipps.jl`), inchangé.
+
+Limite assumée : les fixtures Eclipps sont toutes des zones 3D, donc le binaire
+déclare `Val(3)` et ne couvre que le patch 2D. Le patch 1D (zone 2D) n'a aucune
+fixture ; il reste couvert par la spécialisation `Val(D)` commune et par les
+tests unitaires, mais pas par le cas compilé.
+
+### J7 — `collection_append` avec le backend StaticHDF5
+
+Objectif : rendre `Bcube.write_file(...; collection_append = true)` fonctionnel
+et compilable avec `StaticHDF5`, donc lever la décision 8 sur le mode `r+`.
+
+État de départ :
+
+- `src/cgns/encode.jl` implémente déjà tout le chemin : `write_file` ouvre le
+  fichier par `open_cgns_file(handler, basename; mode = :rw)`, puis
+  `append_to_cgns_file` relit `BaseIterativeData`, crée ou complète
+  `FlowSolution#<it>` et met à jour `ZoneIterativeData` via les primitives du
+  contrat (`get_cgns_child`, `get_cgns_data_value`, `delete_cgns_dataset`,
+  `write_cgns_dataset`, `append_cgns_data`).
+- `BcubeCGNSHDF5Ext` accepte `:rw` (`h5open(path, "r+")`) et c'est couvert par
+  `test/test_write.jl` (écriture itération 1 puis ajout itération 2).
+- `BcubeCGNSStaticHDF5Ext` refuse explicitement `:rw` (décision 8,
+  `static_hdf5_ext.jl`) ; `StaticHDF5.open_file(path, READ_WRITE)` existe déjà
+  côté amont, mais aucune primitive du contrat n'a encore été exercée sur un
+  fichier existant (suppression/recréation de dataset, lecture d'attributs,
+  ordre des liens).
+- JLD2 reste hors périmètre (`write_file` est un stub, décision 6).
+
+Étapes :
+
+1. `ext/BcubeCGNSStaticHDF5Ext/static_hdf5_ext.jl` : accepter `mode = :rw` par
+   `StaticHDF5.open_file(String(path), StaticHDF5.READ_WRITE)`, conserver
+   l'erreur explicite pour tout autre mode. Mettre à jour l'en-tête du fichier
+   (le mode `r+` n'est plus repoussé) et `docs/statichdf5-proposals.md` si
+   `open_file(READ_WRITE)` doit être remonté.
+2. Vérifier le contrat en mise à jour, sans nouvelle signature :
+   `list_cgns_members` en `H5_INDEX_CRT_ORDER` sur un fichier produit par
+   `create_cgns_file` (l'index existe déjà, §11.4), `read_cgns_attribute` sur un
+   fichier rouvert, `delete_cgns_dataset` puis réécriture de `" data"`
+   (`h5l_delete` + `write_cgns_dataset`). Si une primitive manque vraiment, elle
+   reste dans l'extension, jamais dans le cœur.
+3. Tests `test/static_hdf5/runtests.jl` : écrire un fichier (itération 1), le
+   rouvrir en `:rw`, ajouter l'itération 2, relire les deux solutions et les
+   métadonnées itératives (`TimeValues`, `IterationValues`,
+   `FlowSolutionPointers`), et rejouer le contrôle croisé HDF5.jl existant
+   (sauté hors ligne) sur le fichier ainsi produit.
+4. Cas JuliaC `test/juliac/append_rectangle.jl` : `write_file(..., 1)` puis
+   `write_file(..., 2; collection_append = true)`, relecture et dump canonique.
+   `run.jl` compare binaire vs Julia et, comme en J5, décode les deux fichiers
+   produits nœud par nœud (`compare_write.jl`).
+5. `jlfmt --inplace`, suites complètes, `--trim=safe` 0 erreur sur tous les cas.
+
+Critère de sortie : `collection_append = true` réussit sur les deux backends
+HDF5, la suite StaticHDF5 couvre l'ajout d'itération, le binaire compilé écrit
+un fichier identique à celui de Julia, checksums VTK inchangés.
+
+Points d'attention :
+
+- Ne pas toucher à la garde d'exclusivité des backends (`__init__` de
+  `BcubeCGNSHDF5Ext`, décision 3) : un binaire n'embarque qu'un backend.
+- `update_mesh = true` reste non implémenté (assert dans `encode.jl`) et hors
+  périmètre du jalon.
+- L'ajout d'itération réécrit des datasets complets : le test doit vérifier que
+  types (`R8`/`I4`), tailles et ordre des nœuds restent ceux de l'écriture
+  initiale.
+- Un fichier externe sans index d'ordre de création retombe sur l'ordre des noms
+  (§11.4) : le documenter, ne pas le « corriger » dans ce jalon.
+
+### J8 — Documentation, CI et nettoyage
 
 - `docs/reader-coverage.md`, `docs/juliac.md`, `test/assets/README.md`,
   `docs/statichdf5-proposals.md`.
@@ -688,8 +806,11 @@ charge StaticHDF5).
 - Format CGNS ADF (v2).
 - Entrées/sorties parallèles (MPI).
 - Écriture des grid-motion et connectivités (état actuel).
-- `collection_append` StaticHDF5 (reporté).
+- `update_mesh = true` (mise à jour du maillage lors d'un append).
 - `write_file` JLD2 (stub conservé).
+
+`collection_append` StaticHDF5 n'est plus hors périmètre : il devient le jalon
+J7 (décision 23).
 
 ## 9. Historique des décisions (recherche et options écartées)
 
@@ -1295,7 +1416,7 @@ planifiés en « Étape 6 » du plan d'exécution J4 (§6). Deux points d'attent
 - Contrepartie assumée : une zone qui mélange plusieurs ordres géométriques
   (`Tri3`+`Quad8`, `Tri6`+`Tri9`, …) est refusée par `ArgumentError` ; les codes
   hors liste le sont aussi. Changement de comportement à documenter dans
-  `docs/reader-coverage.md` (J7).
+  `docs/reader-coverage.md` (J8).
 - Test : `test/test_reader_mixed.jl`, testset « Geometric order of selected
   cells » (éltypes attendus, refus des mélanges dans les deux sens, refus via
   `read_tree_dim(...; geometric_order = Val(2))`).
@@ -1372,7 +1493,7 @@ Limites assumées et suites possibles :
   découpage d'union ; aucun cas JuliaC ne le couvre (les trois cas de J4 sont
   2D), pas plus que `_build_faces!` dans la même situation ;
 - la restriction d'ordre géométrique (§11.12) reste à documenter dans
-  `docs/reader-coverage.md` (J7).
+  `docs/reader-coverage.md` (J8).
 
 ### 11.15 J5 : writer `--trim=safe` (18/12/2026)
 
@@ -1420,6 +1541,71 @@ vecteur de tuples (utiliser une compréhension pour la liste des cas connus).
 (`;` sous Windows), ce qui rend `run.jl` utilisable hors Linux.
 
 Limites : `collection_append` (réouverture d'un fichier existant) n'est pas
-couvert par le cas compilé ; le cas écrit un seul champ nodaux P1 sur un
-maillage 2D de quadrangles.
+couvert par le cas compilé de J5 ; il devient le jalon J7 (décision 23). Le cas
+écrit un seul champ nodaux P1 sur un maillage 2D de quadrangles.
+
+### 11.16 J6 : extraction Eclipps `--trim=safe` (18/12/2026)
+
+Premier passage du cas `extract_eclipps` : dix-neuf erreurs, toutes dans
+`extract_eclipps_tree` et son dump. Après spécialisation et réécriture : **0
+erreur**, binaire produit et sorties identiques à Julia sur les quatre fixtures.
+Correctifs, par famille :
+
+1. **Dimension runtime** : l'ancien corps lisait `topodim` puis choisissait
+   `cgns_mesh_to_bcube_mesh(zoneCGNS, Val(2|3))` et `read_zone_unstr(...,
+   topodim - 1, ...)`. Le patch devenait un `Union` de maillages 1D/2D et
+   `Bcube.cells`/`connectivities_indices` n'étaient plus résolubles. Deux
+   entrées coexistent désormais : `extract_eclipps_tree` lit la base et appelle
+   `extract_eclipps_tree_dim(tree, Val(2|3), …)` (API non compilée), et
+   `extract_surf_from_eclipps_dim(handler, path, bcnames, ::Val{D})` **vérifie**
+   la dimension de la base puis appelle la même méthode typée (cas compilé).
+   `D` traverse ensuite les tuples d'indices structurés, le patch
+   (`Val(D - 1)`) et les sélections de jeux de données.
+2. **Ordre géométrique** : `geometric_order` (comme `Bcube.read_file`) est
+   transmis à `cgns_mesh_to_bcube_mesh`. Sans lui, le type de cellule du patch
+   restait `Union{Bcube.Quad4_t, Bcube.Tri3_t}` et `nnodes`/`faces2nodes`
+   redevenaient dynamiques ; le cas passe `Val(1)`.
+3. `nnodes(cgns_entity_to_bcube_entity(code))` sur un `code` runtime construit
+   l'union des quinze entités supportées, au-delà de la limite de découpage
+   d'union : `select_eclipps_cells` utilise `eclipps_node_count(code)`, une
+   chaîne de branches explicites (même motif que `_match_poly_shell`, §11.10).
+4. `vcat(cells...)` déploie un vecteur de longueur runtime (`_apply_iterate`
+   dynamique) : remplacé par `eclipps_concatenate`, boucle explicite avec
+   `copyto!`. `Dict(id => i for …)` passait par `grow_to!`/`Pair` : remplacé par
+   `eclipps_index_map`.
+5. `get_value` renvoie `Any` ; les tests `eltype(a) <: Integer` /
+   `isa AbstractArray` laissaient ensuite tout le corps abstrait.
+   `eclipps_integer_array` et `eclipps_numeric_values` matchent les types stockés
+   une seule fois. Le second **promeut en `Float64`** (`R4`/`I4`/`I8`), comme
+   `get_floats` pour les coordonnées : la valeur numérique est inchangée et
+   l'eltype des données devient unique.
+6. Tuples d'indices structurés : `LinearIndices(Tuple(dims))[p...]`,
+   `CartesianIndices` et `ntuple` sur une dimension runtime sont remplacés par
+   les méthodes `::Val{D}` de `structured_bc_indices`, `linear_vertex_index`,
+   `validate_structured_surface`, plus `linear_components` (inverse explicite par
+   dimension) et `minimum_corner_linear_index` (clé de face structurée).
+7. `filter(n -> …, get_children(zonebc; …))` : la fermeture et le résultat
+   restaient abstraits ; boucle explicite sur un `Vector{CGNS.CGNSNode}`.
+8. `read_ref_state` est inféré `Union{Nothing, Dict{String, Any}, Real, String,
+   Array}` ; le `NamedTuple` retourné devenait donc abstrait et `dump_eclipps`
+   n'était plus résoluble. L'union exacte (mesurée par
+   `Core.Compiler.return_type`) est écrite sur la variable `refState`.
+9. `eclipps_datasets` construisait `Dict{String, Dict{String, Bcube.MeshData}}` ;
+   `get_values` restait donc un appel dynamique. Les dictionnaires utilisent
+   maintenant `CGNSFieldData` (l'union concrète `MeshPointData{Float64}` /
+   `MeshCellData{Float64}` du lecteur complet), sans changement visible : les
+   tests vérifient `valtype(...) <: Bcube.MeshData`.
+10. Harnais : `dump_eclipps(mesh, data, refState)` prend les trois champs
+    séparément — le maillage est un `Union` sur la dimension d'espace (2D/3D) et
+    JuliaC ne vérifie pas un appel dont le type d'argument contient cette
+    union. `refState` n'est rapporté que par sa présence (dictionnaire
+    hétérogène). `run.jl` compile une fois par cas (`with_compiled`) et rappelle
+    le binaire par fixture ; au passage, les blocs `do` doivent déclarer leurs
+    paramètres sur la ligne du `do` (`do executable, depot`), sinon la fermeture
+    est créée sans argument.
+
+Environnement local (Windows, hors CI) : aucun `gcc` dans le `PATH`. La
+compilation a été validée avec le MinGW GCC 14.2.0 livré dans les artefacts
+Julia (`…\.julia\artifacts\<hash>\extracted_files\mingw64\bin`, ajouté au `PATH`,
+`JULIA_CC=gcc`) ; `-fuse-ld=gold` reste inutile avec ce binutils.
 

@@ -25,6 +25,17 @@ ALL_CASES = (
 # process), so the on-disk layout is compared node by node.
 ALL_WRITE_CASES = (("write_rectangle" => "rectangle.cgns"),)
 
+# Eclipps extraction case (J6): one compiled script, run on several fixtures and
+# BC names. `extract_surf_from_eclipps` needs the BC name as a second argument,
+# which is why these cases carry their own argument list.
+const ECLIPPS_CASE = "extract_eclipps"
+const ALL_ECLIPPS_CASES = (
+    "naca12-eclipps-unstructured.cgns" => "WALL",
+    "naca12-eclipps-structured.cgns" => "WALL1",
+    "RG-15-eclipps-unstructured.cgns" => "AEROFOIL",
+    "naca12-eclipps-unstructured-multielts.cgns" => "WALL",
+)
+
 # Iterating on one case is the common loop while fixing trim errors, so
 # `BCUBECGNS_JULIAC_CASES=two_quads,mixed_quads_tris` restricts the run. Empty
 # (the default, and what CI uses) keeps every case.
@@ -33,6 +44,7 @@ function selected_cases()
     isempty(select) && return ALL_CASES
     wanted = String.(split(select, ','))
     known = String[first(case) for case in (ALL_CASES..., ALL_WRITE_CASES...)]
+    push!(known, ECLIPPS_CASE)
     unknown = setdiff(wanted, known)
     isempty(unknown) || error("Unknown JuliaC case(s): $(join(unknown, ", "))")
     return Tuple(case for case in ALL_CASES if first(case) in wanted)
@@ -45,6 +57,15 @@ function selected_write_cases()
     isempty(select) && return ALL_WRITE_CASES
     wanted = String.(split(select, ','))
     return Tuple(case for case in ALL_WRITE_CASES if first(case) in wanted)
+end
+
+# The Eclipps family is selected by its single case name; every fixture is then
+# extracted by the same binary, so the compile cost is paid once.
+function selected_eclipps_cases()
+    select = strip(get(ENV, "BCUBECGNS_JULIAC_CASES", ""))
+    isempty(select) && return Tuple(ALL_ECLIPPS_CASES)
+    wanted = String.(split(select, ','))
+    return ECLIPPS_CASE in wanted ? Tuple(ALL_ECLIPPS_CASES) : ()
 end
 
 """
@@ -81,15 +102,17 @@ function compare(reference, compiled)
 end
 
 """
-    compiled_output(case, script, argument, compiler_julia, compiler_project)
+    with_compiled(f, case, script, compiler_julia, compiler_project)
 
-Compile `script` with `--trim=safe` in a throwaway directory and return the
-canonical output of the bundled binary called with the single `argument`.
+Compile `script` with `--trim=safe` in a throwaway directory and call
+`f(executable, depot)` with the bundled binary.
 
 The binary gets its own depot (`bundle/share/julia`); no path is baked into the
-executable, so the same compiled case can be called on any file.
+executable, so the same compiled case can be run on any file. Compiling once and
+calling `f` repeatedly is what lets the Eclipps family pay the compile cost once
+for all its fixtures.
 """
-function compiled_output(case, script, argument, compiler_julia, compiler_project)
+function with_compiled(f, case, script, compiler_julia, compiler_project)
     return mktempdir(compiler_project; prefix = "$case-") do work
         command = `$compiler_julia -e 'using JuliaC; JuliaC.main(ARGS)' --
             --trim=safe --output-exe $case --bundle bundle --project $SUITE $script`
@@ -97,12 +120,18 @@ function compiled_output(case, script, argument, compiler_julia, compiler_projec
 
         # The bundle layout used by Bcube's `test/juliac/run.jl`.
         bundle = joinpath(work, "bundle")
-        executable = joinpath(bundle, "bin", case)
-        depot = joinpath(bundle, "share", "julia")
-        canonical(
-            read(addenv(`$executable $argument`, "JULIA_DEPOT_PATH" => depot), String),
-        )
+        return f(joinpath(bundle, "bin", case), joinpath(bundle, "share", "julia"))
     end
+end
+
+"""
+    run_binary(executable, depot, arguments)
+
+Run the bundled binary with `arguments` and return its canonical output lines.
+"""
+function run_binary(executable, depot, arguments)
+    command = addenv(`$executable $arguments`, "JULIA_DEPOT_PATH" => depot)
+    return canonical(read(command, String))
 end
 
 function @main(args::Vector{String})
@@ -135,8 +164,14 @@ function @main(args::Vector{String})
 
             # Reference: the same script, same project, plain Julia.
             reference = canonical(read(`$reference_julia $script $asset`, String))
-            compiled =
-                compiled_output(case, script, asset, compiler_julia, compiler_project)
+            compiled = with_compiled(
+                case,
+                script,
+                compiler_julia,
+                compiler_project,
+            ) do executable, depot
+                run_binary(executable, depot, [asset])
+            end
 
             count = compare(reference, compiled)
             println("$case: $count lines matched")
@@ -156,13 +191,14 @@ function @main(args::Vector{String})
                 # Reference: writes its file, reads it back, dumps the values.
                 reference =
                     canonical(read(`$reference_julia $script $reference_file`, String))
-                compiled = compiled_output(
+                compiled = with_compiled(
                     case,
                     script,
-                    compiled_file,
                     compiler_julia,
                     compiler_project,
-                )
+                ) do executable, depot
+                    run_binary(executable, depot, [compiled_file])
+                end
                 count = compare(reference, compiled)
 
                 # Both files must decode to the same tree: same children, labels,
@@ -179,6 +215,37 @@ function @main(args::Vector{String})
 
                 println("$case: $count lines matched, written CGNS identical on disk")
                 flush(stdout)
+            end
+        end
+
+        eclipps = selected_eclipps_cases()
+        if !isempty(eclipps)
+            println("Checking $ECLIPPS_CASE")
+            flush(stdout)
+            script = joinpath(SUITE, "$ECLIPPS_CASE.jl")
+
+            # One binary for the whole family: `extract_surf_from_eclipps` picks
+            # the fixture and the BC name at run time.
+            with_compiled(
+                ECLIPPS_CASE,
+                script,
+                compiler_julia,
+                compiler_project,
+            ) do executable, depot
+                for (fixture, bcname) in eclipps
+                    asset = abspath(joinpath(SUITE, "..", "assets", fixture))
+                    isfile(asset) || error("Missing fixture $asset")
+                    arguments = [asset, bcname]
+
+                    # Reference: the same script, same project, plain Julia.
+                    reference =
+                        canonical(read(`$reference_julia $script $arguments`, String))
+                    compiled = run_binary(executable, depot, arguments)
+
+                    count = compare(reference, compiled)
+                    println("$ECLIPPS_CASE ($fixture, $bcname): $count lines matched")
+                    flush(stdout)
+                end
             end
         end
     end
