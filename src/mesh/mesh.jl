@@ -36,7 +36,7 @@ Base.parent(mesh::CGNSMesh) = mesh
 
 function Bcube.ncells(mesh::CGNSMesh{topoDim}) where {topoDim}
     function isVolElts(n)
-        (n isa CGNSNode{Elements_t}) || (return false)
+        (get_label(n) == Elements_t) || (return false)
         return is_volumic_entity(first(CGNS.get_value(n)), topoDim)
     end
     zone = first(mesh.zones)

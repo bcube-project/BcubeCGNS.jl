@@ -234,8 +234,16 @@ function extract_eclipps_tree(tree, bcnames; verbose = false, timestep = nothing
         cell_ln_to_gn = 1:length(cells),
     )
 
-    # Build the Bcube mesh
-    mesh = cgns_mesh_to_bcube_mesh(zoneCGNS)
+    # Build the Bcube mesh: the extracted patch is one topological dimension
+    # below the zone (surface of a 3D zone, edge of a 2D zone), and
+    # `cgns_mesh_to_bcube_mesh` takes that dimension as a type parameter so that
+    # the decoded `Mesh` type stays concrete (plan §6 J4 step 1). The two literal
+    # `Val`s keep the call statically dispatched.
+    mesh = if topodim == 3
+        cgns_mesh_to_bcube_mesh(zoneCGNS, Val(2))
+    else
+        cgns_mesh_to_bcube_mesh(zoneCGNS, Val(1))
+    end
 
     # Read the dataset
     data = eclipps_datasets(bc, location, pointids, cellids, dims)

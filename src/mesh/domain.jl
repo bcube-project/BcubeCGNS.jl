@@ -24,14 +24,16 @@ function Bcube.connectivities_indices(sdom::CGNSSubDomain, c::Symbol)
 end
 
 """
-    CGNSSubDomain(eltNode::CGNSNode{Elements_t}, selection, l2g)
+    CGNSSubDomain(eltNode::CGNSNode, selection, l2g)
 
 Construct a subdomain from selected entries of an Elements_t section.
 
 `selection` identifies entries within `eltNode`.
 `l2g` is the local (in the subdomain) to global (in the mesh-cell-numbering, or mesh-face-numbering) correspondance
 """
-function CGNSSubDomain(eltNode::CGNSNode{Elements_t}, selection, l2g)
+function CGNSSubDomain(eltNode::CGNSNode, selection, l2g)
+    get_label(eltNode) == Elements_t ||
+        error("CGNSSubDomain expects an Elements_t node, got $(get_label_as_string(eltNode))")
     # Get cell type and number of nodes per element
     CT = CGNS_ENTITY_TO_BCUBE_ENTITY[first(BcubeCGNS.CGNS.get_value(eltNode))]
     ctype = CT()
@@ -80,7 +82,7 @@ function Bcube.build_subdomains_by_celltypes(
 ) where {topoDim}
     # Get all volumic element nodes
     function isVolElts(n)
-        (n isa CGNSNode{Elements_t}) || (return false)
+        (get_label(n) == Elements_t) || (return false)
         return is_volumic_entity(first(CGNS.get_value(n)), topoDim)
     end
     zone = first(mesh.zones)

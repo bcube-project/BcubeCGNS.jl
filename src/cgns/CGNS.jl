@@ -9,6 +9,9 @@ include(joinpath(@__DIR__, "Backend.jl"))
 
 include(joinpath(@__DIR__, "utils.jl"))
 include(joinpath(@__DIR__, "tree.jl"))
+# Typed value accessors used by every reader (keeps `CGNSNode.value::Any`
+# out of the decode code paths, plan §6 J4 step 2).
+include(joinpath(@__DIR__, "accessors.jl"))
 include(joinpath(@__DIR__, "searching.jl"))
 include(joinpath(@__DIR__, "io.jl"))
 end

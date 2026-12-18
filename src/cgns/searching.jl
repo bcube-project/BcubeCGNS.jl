@@ -36,7 +36,7 @@ end
 
 function get_nodes_from_label(root, label::Union{String, CGNSLabel}; kwargs...)
     L = label isa CGNSLabel ? label : STRING_TO_CGNS_LABEL[label]
-    get_nodes_from_predicate(root, n -> n isa CGNSNode{L}; kwargs...)
+    get_nodes_from_predicate(root, n -> get_label(n) == L; kwargs...)
 end
 
 function get_nodes_from_name(root, name::Union{String, Regex}; kwargs...)
@@ -114,6 +114,44 @@ function get_child_from_predicate(root, condition; required = false, unique = fa
     unique &&
         length(nodes) > 1 &&
         error("Duplicate children matching predicate in '$(get_name(root))'")
+    return first_or_nothing(nodes)
+end
+
+"""
+    get_children_from_labels(root, labels; nmax = typemax(Int))
+
+Return the direct children of `root` whose label is in the `labels` tuple, in
+traversal order, stopping after `nmax` matches.
+"""
+function get_children_from_labels(root, labels; nmax = typemax(Int))
+    result = CGNSNode[]
+    for child in get_children(root)
+        length(result) >= nmax && break
+        get_label(child) in labels && push!(result, child)
+    end
+    return result
+end
+
+"""
+    get_child_from_labels(root, labels; required = false, unique = false)
+
+Return the first direct child whose label is in the `labels` tuple, or `nothing`
+when absent. Set `required` to reject missing matches and `unique` to reject
+duplicates independently.
+
+Same contract as [`get_child_from_predicate`](@ref) for a label set, without the
+predicate closure: a closure argument reaching the search through a keyword call
+is inferred as the abstract `Function`, and the resulting search is a dynamic
+call that `JuliaC --trim` rejects (plan §11.10).
+"""
+function get_child_from_labels(root, labels; required = false, unique = false)
+    nodes = get_children_from_labels(root, labels; nmax = unique ? 2 : 1)
+    required &&
+        isempty(nodes) &&
+        error("Missing child with labels $labels in '$(get_name(root))'")
+    unique &&
+        length(nodes) > 1 &&
+        error("Duplicate children with labels $labels in '$(get_name(root))'")
     return first_or_nothing(nodes)
 end
 

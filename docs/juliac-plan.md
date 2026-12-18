@@ -320,7 +320,7 @@ commit sans autorisation.
 | J1 (HDF5Ext + JLD2Ext) | **Terminé, validé** | 447/447 assertions (Julia 1.13.4, Bcube 0.5.0 registry), checksums VTK inchangés ; CI par backend (`core`, `test` = HDF5Ext, `jld2`) ; docstrings complètes ; smoke test JLD2 (`test/jld2/`) à 3 pass + 1 broken marqué. Bcube reste sur 0.5.0 registry jusqu'à la bascule de J3. |
 | J2 (StaticHDF5Ext) | **Terminé, validé** | Commit `9994c7e` « Add a StaticHDF5 backend » : extension, suite `test/static_hdf5/` (arbre de référence de 13 fixtures), job CI `static_hdf5`, `docs/statichdf5-proposals.md`. Validation annoncée au commit : 447/447 (HDF5, checksums VTK inchangés) et 50/50 (suite StaticHDF5 avec HDF5.jl disponible). |
 | J3 (bascule Bcube) | **Terminé, validé** | Bcube `dev/juliac-trimming-mesh` épinglé dans `[sources]` ; cœur et tests adaptés aux accesseurs par nom (`boundary_names`/`boundary_nodes`/`boundary_faces`, plus de `Symbol`), constructeur `Mesh` non déprécié, ordre des BC = ordre Bcube (trié). 447/447 (HDF5, checksums VTK inchangés) ; StaticHDF5 41/41 (9 contrôles croisés sautés hors ligne) ; JLD2 3 + 1 broken (inchangé). |
-| J4 (compilé lecture) | À faire | — |
+| J4 (compilé lecture) | **Implémenté, validé — non commité ; bloqué par la branche amont** | Harnais `test/juliac/` + pins JLL + job CI Linux écrits ; `--trim=safe` passe de 178/164 erreurs à **0** sur les trois cas (`two_quads`, `mixed_quads_tris`, `structured_2d`), sortie compilée identique à Julia. Diagnostic §11.6, expérience décisive §11.7, correctif amont `_build_faces!` §11.9, correctifs lecteur §11.10, régressions rétablies §11.10.1, hypothèse de maillage conforme §11.11. `Pkg.test()` 447/447, `test/static_hdf5` 41/41, `test/jld2` 3+1 broken. Rien de commité. **Attention** : la branche amont a ensuite remplacé ce correctif par une version simplifiée (`3d468a4`) qui repasse le lecteur à 16 erreurs `--trim=safe` (§11.11, rapport dans le dépôt Bcube). |
 | J5 (compilé écriture) | À faire | — |
 | J6 (Eclipps compilé) | À faire | — |
 | J7 (doc, CI, nettoyage) | À faire | — |
@@ -497,6 +497,117 @@ Points déjà identifiés dans le diff Bcube (v0.5.0 → `dev/juliac-trimming-me
   (mesh, data, compteurs, valeurs clés) sur les fixtures de lecture.
 - Workflow CI Linux (job séparé) qui vérifie la compilation.
 - Critère de sortie : lire toutes les fixtures (mono-zone) depuis le binaire.
+
+### J4 — plan d'exécution (ouvert le 15/12/2026)
+
+État de départ : harnais `test/juliac/` écrit (Project.toml avec pins JLL,
+`run.jl`, `cases.jl`, `report.jl`, trois cas `@main`), job CI Linux `juliac`
+ajouté, aucun commit. Diagnostic complet en §11.6, expérience décisive en
+§11.7. Les trois fixtures de J4 sont 2D : le chemin 2D suffit au critère de
+sortie, mais chaque étape est écrite pour ne pas bloquer la 3D.
+
+Les étapes se font **dans cet ordre**, en série (un processus Julia à la fois),
+avec `jlfmt --inplace` sur tout fichier Julia modifié et **sans commit** avant
+autorisation.
+
+Pour itérer sans recompiler les trois cas, restreindre le pilote :
+`BCUBECGNS_JULIAC_CASES=two_quads julia --startup-file=no test/juliac/run.jl`.
+Le nombre d'erreurs de trimming est dans la ligne
+`Trim verify finished with N errors` du log de compilation.
+
+#### Étape 1 — `Node` typé par `Val(D)`
+
+ - But : supprimer `Bcube.Node(::Vector)` (motif non inférable, `SVector{dim}`
+   construit depuis une longueur runtime).
+ - `src/cgns/decode.jl` : paramétrer `cgns_mesh_to_bcube_mesh(zoneCGNS, ::Val{D})`
+   et `read_grid_coordinates(zone, ::Val{D}, …)` ; remplacer
+   `Bcube.Node(zoneCGNS.coords[i, :])` par
+   `Bcube.Node(SVector{D}(zoneCGNS.coords[i, :]))`. Propager `D` depuis
+   `read_zone`, où `topodim` est déjà connu.
+ - Critère : `Pkg.test()` 447/447, `test/static_hdf5/runtests.jl` 41/41
+   (9 contrôles croisés sautés hors ligne), et
+   `Base.return_types(cgns_mesh_to_bcube_mesh, (typeof(zoneCGNS), Val{2}))`
+   qui renvoie un `Mesh{2,2,…}` concret.
+
+#### Étape 2 — parcours d'arbre typé par label
+
+ - But : le décodage ne doit plus itérer des `CGNSNode` abstraits (label en
+   paramètre, enfants en `Vector{CGNSNode}` UnionAll), mais lire via des
+   accesseurs dont le type de valeur est fixé par le label, comme prévu :
+   un `DataArray_t` → `Float64`/`Int32`/`String` selon son type stocké.
+ - `src/cgns/tree.jl` (ou un nouveau `src/cgns/accessors.jl`) : accesseurs
+   concrets, par exemple `get_floats(node)::Vector{Float64}`,
+   `get_ints(node)::Vector{Int32}`, `get_strings(node)::Vector{String}`,
+   `child(::Val{L}, …)`, `children(::Val{L}, …)`, et un helper
+   `value_as_float(node)` qui vérifie le type stocké avant conversion.
+ - `src/cgns/decode.jl` : remplacer les `get_value(node)` polymorphes des
+   boucles chaudes par ces accesseurs, en validant le label attendu
+   (les erreurs doivent rester aussi explicites qu'aujourd'hui).
+ - Critère : `Pkg.test()` 447/447 + `test/static_hdf5/runtests.jl` 41/41
+   inchangés (aucun changement de comportement), et le nombre de `Error #`
+   du cas 2D en `--trim=safe` qui baisse (journaliser le compte avant/après ;
+   ces `Error #` sont listés dans les logs de `test/juliac/run.jl`).
+
+#### Étape 3 — lecture de datasets sans `julia_type` runtime
+
+ - But : `read_dataset`/`read_attribute` font aujourd'hui `T = julia_type(dt)`
+   puis `Vector{T}(undef, …)` et `h5d_read(..., buffer)`, ce qui rend le retour
+   `Any`.
+ - `ext/BcubeCGNSStaticHDF5Ext/static_hdf5_ext.jl` : aiguiller sur
+   `(h5t_get_class, h5t_get_size)` vers des lecteurs concrets
+   (`read_float64`, `read_float32`, `read_int32`, `read_int64`, `read_string`,
+   `read_bytes`), chacun avec un tampon de type fixe. Le comportement public
+   (formes, réordonnancement `reversed_dimensions`, tableaux à 1 élément pour
+   les scalaires, `read_data` qui réinterprète `C1`) doit rester identique.
+ - Critère : `test/static_hdf5/runtests.jl` 41/41 ; `Base.return_types` de
+   `read_cgns_dataset`/`read_cgns_attribute` renvoie une `Union` de types
+   concrets (plus `Any`).
+
+#### Étape 4 — `read_file` : dispatch `Val(D)` et noms de bord
+
+ - `src/cgns/io.jl` : après lecture de `CGNSBase_t` (dimensions
+   `CellDimension`/`PhysicalDimension`), aiguiller une seule fois :
+   `dim == 2 ? _read_file(handler, path, Val(2)) : …` (idem 1 et 3), toute la
+   suite s'exécutant dans la fonction `Val`-typée. C'est la forme validée par
+   l'expérience §11.7.
+ - `src/cgns/decode.jl:1383` (`exact_bc_faces`) :
+   `names = collect(Bcube.boundary_names(mesh))` → `Vector{String}` construit
+   par position (voir §11.8), et non plus le tuple Bcube.
+ - `test/juliac/cases.jl` : remplacer `enumerate(Bcube.boundary_names(mesh))`
+   par `String(mesh.bc_names[i])` sur `1:Bcube.nboundaries(mesh)`
+   (ou l'accesseur retenu en §11.8).
+ - Critère : `test/juliac/run.jl` vert — les trois binaires sortent exactement
+   les lignes de la référence Julia.
+
+#### Étape 5 — validation complète et verdict
+
+ - `jlfmt --inplace` sur tous les fichiers Julia touchés.
+ - `Pkg.test()` 447/447 (Julia 1.13.4, branche Bcube épinglée).
+ - `test/static_hdf5/runtests.jl` 41/41 (9 sautés hors ligne).
+ - `test/jld2/runtests.jl` 3 pass + 1 broken.
+ - `julia --startup-file=no test/juliac/run.jl` vert sur les trois cas.
+ - Vérifier qu'aucun checksum VTK ni fixture LFS n'a bougé
+   (`git status`, `git diff --stat`).
+ - Rédiger le verdict et **demander l'autorisation** avant tout commit.
+
+#### Étape 6 — contrôle de conformité (hypothèse §11.11)
+
+ - But : refuser par une erreur explicite une zone non conforme, au lieu de
+   produire des connectivités de bord silencieusement fausses.
+ - `src/cgns/decode.jl` : comptage des faces de cellules par ensemble de nœuds
+   (au plus deux cellules par face) et vérification qu'aucune face à une seule
+   cellule n'est laissée hors des groupes de bord ; messages d'erreur explicites,
+   et dispatch par type de cellule pour ne pas réintroduire d'appels non résolus
+   sous `--trim=safe`.
+ - Critère : `Pkg.test()` 447/447, les fixtures de J4 restent vertes, et un test
+   négatif (maillage « en T » construit en mémoire, cf. §11.11) lève l'erreur.
+
+Pièges à ne pas réintroduire : ne jamais charger `HDF5.jl` dans le même
+processus que `StaticHDF5` (le binaire ne doit embarquer que `StaticHDF5`) ;
+`test/static_hdf5/` doit être instancié séparément ; Julia 1.13.x + JuliaC
+0.3.12 ; la rev Bcube est mobile (noter le commit résolu si besoin) ; en local,
+`binutils` 2.30 exige `JULIA_CC="gcc -fuse-ld=gold"` pour le link (détail
+§11.6), ce qui ne concerne pas la CI.
 
 ### J5 — Version compilable en écriture
 
@@ -699,4 +810,412 @@ relues dans des ordres différents.
 - Reconstruction d'un mesh existant :
   `Mesh{D, S}(nodes, entities, connectivities, bc_names, bc_nodes, bc_faces,
   absoluteNodeIndices, absoluteCellIndices, metadata, backend)`.
+
+
+### 11.6 J4 : ce que `--trim=safe` refuse réellement (15/12/2026)
+
+ Mesures faites avec Julia 1.13.3 et 1.13.4, JuliaC 0.3.12, branche
+ `dev/juliac-static-hdf5` à `7f981c1` + harnais `test/juliac/`.
+
+ - Commande de référence : `julia --startup-file=no test/juliac/run.jl`
+   (compile `two_quads`, `mixed_quads_tris`, `structured_2d` en
+   `--trim=safe`, exécute et compare au résultat Julia).
+ - Résultat : le mode Julia des trois cas est correct (dump canonique conforme
+   aux fixtures), mais **`--trim=safe` échoue avec 178 erreurs**, identiques
+   sur 1.13.3 et 1.13.4. Répartition :
+   - 14 erreurs venant des JLL ;
+   - 164 erreurs venant du décodage.
+
+#### Cause 1 — JLL `LazyJLLWrappers` (14 erreurs, contournable)
+
+ - Chaîne : `StaticHDF5 -> HDF5_jll 1.14.6+0 -> MPICH_jll -> Hwloc_jll ->
+   XML2_jll -> Libiconv_jll`. Ni `BcubeCGNS` ni `Bcube` ne déclarent de JLL.
+ - Le resolver choisit `XML2_jll 2.15.6` et `Libiconv_jll 1.18.1`, construits
+   avec `LazyJLLWrappers`. Leur `__init__` passe par
+   `Libdl.dlopen(::LazyLibrary)`, dont `string(getfield(ll, :path)::Any)`
+   n'est pas inférable ; `juliac-trim-base.jl` ne surcharge pas ce chemin sur
+   Julia 1.13.x. `HDF5_jll 2.x` dépend toujours de `MPICH_jll` : changer de
+   majeure ne supprime pas la chaîne.
+ - Contournement validé : déclarer `XML2_jll` et `Libiconv_jll` dans
+   `test/juliac/Project.toml` (`[deps]` + `[compat] < 2.15` / `< 1.18.1`)
+   résout `2.14.4` / `1.18.0` (`JLLWrappers`) et supprime ces 14 erreurs.
+   C'est appliqué dans le harnais. Après pins, la même compilation
+   `--trim=safe` ne rend plus que **164 erreurs, toutes issues du décodage**
+   (aucune trace de `XML2_jll`/`Libiconv_jll` dans la vérification).
+ - En mode `--trim=unsafe-warn`, la compilation aboutit mais le binaire meurt au
+   démarrage dans `Libiconv_jll.__init__` (`MethodError:
+   string(::LazyLibraryPath)`), code supprimé par le trimming. `unsafe` n'est
+   donc pas une solution tant que les JLL lazy sont résolues.
+ - Piège local (hors CI) : binutils 2.30 ne lit pas `libgcc.a` de Julia
+   (sections debug compressées) et le link échoue. Contournement :
+   `JULIA_CC="gcc -fuse-ld=gold"`. Ubuntu-latest n'est pas concerné.
+
+#### Cause 2 — décodage non inférable (164 erreurs, structurelle)
+
+ Mesures `Base.return_types` sur le backend StaticHDF5 :
+
+ - `read_cgns_attribute(handler, handle, path, name)` → `Any` ;
+ - `read_cgns_dataset(handler, handle, path)` → `Any` (dans l'extension,
+   `T = julia_type(datatype)` puis `Vector{T}` et `h5d_read(..., buffer)` avec
+   `T` runtime) ;
+ - `hdf5_to_node(handler, handle, path)` →
+   `CGNSNode{_A, _B, <:AbstractArray{T, N}}` ; le conteneur d'enfants n'est pas
+   connu, donc toute itération rend un `CGNSNode` abstrait ;
+ - `read_cgns_file(handler, path)` → `Any` ;
+ - `Bcube.read_file(handler, path)` →
+   `NamedTuple{(:mesh, :data, :refState), <:Tuple{Any, …, Any}}`.
+
+ Trois verrous, par ordre de profondeur :
+
+ 1. **Arbre génériquement typé.** `CGNSNode{L,V,C}` porte le label en paramètre
+    et le conteneur d'enfants est un `Vector{CGNSNode}` (UnionAll) : aucun
+    parcours générique d'arbre n'est inférable. C'est le prix du modèle
+    « arbre en mémoire » et la raison pour laquelle Bcube a exclu ses IO du
+    périmètre de trimming.
+ 2. **`Mesh{D,S}` dépend de valeurs runtime** (dimensions lues dans le fichier,
+    composition des types de cellules). `cgns_mesh_to_bcube_mesh` construit un
+    `Mesh` concret à l'exécution mais son type n'est pas une fonction des types
+    d'entrée. Un `Union` de dimensions ne suffit pas : les paramètres de
+    `Mesh` incluent aussi le `NamedTuple` d'entités.
+ 3. **Lecture des datasets pilotée par type runtime** dans l'extension
+    (`julia_type`, `Vector{T}`, `h5a_read`/`h5d_read`), qui pourrait être
+    remplacée par un `switch` sur (classe, taille) avec des tampons concrets,
+    mais ne règle ni 1 ni 2.
+
+ Conclusion J4 : `--trim=safe` exige que **tous** les appels atteignables soient
+ résolus statiquement. Les mesures ci-dessus ont d'abord suggéré qu'un lecteur
+ générique ne pouvait pas l'être. L'expérience du §11.7 corrige ce point : le
+ `Mesh{D,S}` n'est pas le verrou, et 0 erreur est atteignable en 2D. Les verrous
+ réels sont (a) le parcours d'arbre typé par label, (b) la lecture de datasets
+ pilotée par `julia_type` runtime, (c) la conversion des noms de bord, (d) en
+ 3D, la construction de `Node` à partir d'un `Vector` de longueur runtime.
+
+### 11.7 J4 : expérience « gros if » sur la dimension (15/12/2026)
+
+ Objectif : vérifier l'hypothèse « `Mesh{D,S}` n'empêche pas le trimming si on
+ dispatche la dimension lue au runtime sur un `Val` ». Script jetable
+ `/tmp/trimtest/dimcase.jl`, projet `test/juliac/`, JuliaC 0.3.12,
+ `--trim=safe`, `JULIA_CC="gcc -fuse-ld=gold"` (voir §11.6).
+
+ Forme testée, identique au contrat visé : lire la dimension (ici `ARGS`, dans
+ le lecteur `CGNSBase_t`), puis
+
+ ```julia
+ dim == 2 || error(...)   # un `if`/`elseif` par dimension supportée
+ dump(Val(2))             # tout le travail dans une fonction Val-typée
+ ```
+
+ avec `build_mesh(::Val{2}) = rectangle_mesh(2, 2)` et un dump complet
+ (`ncells`, `nnodes`, `nboundaries`, noms/nœuds/faces de bord, types de
+ cellules, `c2n`, indices absolus).
+
+ Résultats mesurés :
+
+ | variante | erreurs `--trim=safe` | origine |
+ |---|---|---|
+ | 1D/2D/3D en `if`/`elseif` | 46 | 100 % branche 3D (`hexa_mesh`, `Mesh{3, 3}`) |
+ | 2D seul, `boundary_names(mesh)` (tuple) | 18 | `boundary_names(::Mesh)::Any` |
+ | 2D seul, `boundary_names(mesh, i)` | 8 | `String(collect(codeunits(name)))` |
+ | 2D seul, `String(mesh.bc_names[i])` | **0** | — |
+
+ Le binaire obtenu en 2D s'exécute et sa sortie est **identique ligne à ligne**
+ à celle de Julia (comparaison `diff` sur 18 lignes).
+
+ Conclusions :
+
+ 1. Le `Mesh{D,S}` n'est pas un obstacle : dans une fonction `Val(2)`-typée, le
+    type `Mesh{2, 2, …}` est entièrement concret et tous les accesseurs utilisés
+    par le cœur (`nboundaries`, `boundary_names(mesh, i)`, `boundary_nodes`,
+    `boundary_faces`, `cells`, `get_nodes`, `get_coords`,
+    `get_absolute_*_indices`, `connectivities_indices`) sont inférables. Le
+    « gros `if` » sur la dimension fonctionne.
+ 2. `Bcube.boundary_names(mesh)` (le tuple complet) est le seul accesseur non
+    inférable, parce que `boundary_name_as_string` fait
+    `String(collect(codeunits(name)))` sur un `Tuple` de longueur runtime.
+    `String(name)` (StaticStrings) donne le même texte sans dispatch dynamique.
+ 3. En 3D, les 46 erreurs viennent des générateurs de Bcube
+    (`hexa_mesh` appelle `Node(::Vector{Float64})`, qui construit un
+    `SVector{dim}` de dimension runtime) et de la construction de `Mesh{3, 3}`.
+    Le même schéma se retrouve dans `cgns_mesh_to_bcube_mesh`
+    (`Bcube.Node(zoneCGNS.coords[i, :])`) : il faudra construire
+    `Node(SVector{D}(...))` avec `D` en paramètre de type.
+ 4. Restent à traiter pour un lecteur générique en `--trim=safe` : typage de
+    l'arbre par label (§11.6 cause 2, point 1), lecture de datasets sans
+    `julia_type` runtime (point 3), et le `Val(D)` propagé jusqu'à la
+    construction des `Node` (point 2 ci-dessus).
+
+ Coût mesuré d'une compilation `--trim=safe` d'un cas 2D : ~35 s après
+ précompilation, contre ~2 min pour un échec complet de vérification.
+
+### 11.8 Le cas `Bcube.boundary_names(mesh)` (15/12/2026)
+
+ Où ça casse, précisément (Bcube `dev/juliac-trimming-mesh`, `src/mesh/mesh.jl`) :
+
+ ```julia
+ boundary_name_as_string(name::BoundaryName) = String(collect(UInt8, codeunits(name)))  # ligne 505
+ boundary_names(mesh::Mesh) = map(boundary_name_as_string, Tuple(mesh.bc_names))        # ligne 507
+ boundary_names(mesh::Mesh, position::Integer) = boundary_name_as_string(mesh.bc_names[position])
+ ```
+
+ Deux problèmes de typage, pas de logique :
+
+ 1. `BoundaryName` est un `StaticStrings.PaddedStaticString{32, 0x00}` dont le
+    champ `data` est un tuple de **longueur runtime** : pour `"xmax"` c'est un
+    `NTuple{4, UInt8}`, pas un `NTuple{32, UInt8}` (les octets de remplissage ne
+    sont pas stockés). Donc `codeunits(name)::Tuple` et
+    `collect(UInt8, ::Tuple)` est un appel dynamique que `--trim=safe` refuse.
+ 2. `Tuple(mesh.bc_names)` a aussi une longueur runtime, donc
+    `boundary_names(mesh)` est inféré `Any` et `map` dessus reste dynamique,
+    même après avoir corrigé le point 1.
+
+ Mesures : `Base.return_types(boundary_names, (Mesh{2,2,…},))` → `Any` ;
+ `Base.return_types(boundary_names, (Mesh{2,2,…}, Int))` → `String` (bonne
+ nouvelle), mais 8 erreurs de trim subsistent à cause du point 1 ;
+ `String(name)` (conversion fournie par StaticStrings, qui passe par
+ `Ref(Tuple(...))` + `unsafe_string`) donne 0 erreur et le même texte.
+
+ Recommandation, du moins intrusif au plus propre :
+
+ 1. **BcubeCGNS seulement** (suffit pour J4) : ne plus appeler
+    `boundary_names(mesh)` (le tuple). Construire le `Vector{String}` voulu par
+    position : `String[String(mesh.bc_names[i]) for i in 1:Bcube.nboundaries(mesh)]`,
+    ou passer par `Bcube.boundary_names(mesh, i)` une fois le point 1 corrigé.
+    Deux sites seulement sont concernés : `src/cgns/decode.jl:1383`
+    (`exact_bc_faces`) et `test/juliac/cases.jl:46` ; `src/cgns/encode.jl:522`
+    utilise déjà `enumerate(boundary_names(mesh))` et a donc la position sous la
+    main.
+ 2. **Bcube, correctif d'une ligne** (à proposer en amont) :
+    `boundary_name_as_string(name) = String(name)`. Sans effet de bord observé,
+    supprime le dispatch dynamique, rend l'accesseur par position utilisable
+    tel quel. C'est ce qu'il faut faire si on veut que `boundary_names(mesh, i)`
+    soit le point d'entrée unique.
+ 3. **Bcube, ajout non cassant** (si un accesseur homogène est souhaité) : une
+    fonction dédiée renvoyant un `Vector{String}` inferable (par exemple
+    `boundary_name_list(mesh)::Vector{String}`), sans toucher au type de retour
+    de `boundary_names(mesh)` (qui reste un tuple pour les utilisateurs). À
+    décider avec Bcube plutôt que de casser l'API existante.
+
+ Pour J4, l'option 1 suffit et n'exige aucune modification de Bcube ; l'option 2
+ est recommandée si le cœur doit s'appuyer sur `boundary_names(mesh, i)`.
+
+ Décision retenue (15/12/2026) : **option 1**, appliquée dans BcubeCGNS
+ (`exact_bc_faces` et `cases.jl` construisent les noms par position). Aucun
+ correctif `boundary_names` n'est demandé à Bcube pour J4.
+
+### 11.9 `_build_faces!` de Bcube : correctif amont (option B, 16/12/2026)
+
+ Les 28 sites « unresolved call » de la première vérification complète ne
+ venaient pas de BcubeCGNS mais de `Bcube._build_faces!`, atteint par
+ `cgns_mesh_to_bcube_mesh` dès qu'une zone a des sections mixtes
+ (`celltypes::Vector{Union{Tetra4_t, Pyra5_t, …}}`).
+
+ Cause exacte : `_build_faces!` était correct au niveau des *types* mais sa
+ boucle interne appelait `f2n_from_c2n(::AbstractEntityType, ::AbstractVector)`,
+ dont le type de retour est `Tuple{Vararg{SArray}}` quand le type de cellule est
+ une `Union`. Tout ce qui suivait (`enumerate`, `Set`, `haskey`, `convert`)
+ devenait donc dynamique. Le correctif conserve la géométrie de Bcube
+ (`faces2nodes`, `facetypes`, `f2n_from_c2n`) et ne rend statique que la boucle :
+
+ 1. `struct _FaceBuilder{T, FT}` regroupe les accumulateurs (`dict_faces`,
+    `c2f`, `f2c`, `f2n`, `face_types`) au lieu de cinq locales éparses ;
+ 2. `_add_cell_faces!(builder, cell, c2n, icell)` reconstruit les faces à partir
+    du *tuple* de nœuds de la cellule
+    (`f2n_from_c2n(cell, ntuple(k -> c2n[k], Val(nnodes(cell))))`) : chaque
+    taille de face vient alors du type de `cell`, donc `facetypes(cell)[j]` et
+    `collect(f2n)` restent concrets ;
+ 3. `@generated _build_face_indices!` déroule, pour chaque membre de
+    `Base.uniontypes(E)`, un `if _c isa $U … continue end` : c'est le seul moyen
+    d'obtenir un appel *statiquement* dispatché sans réécrire à la main la liste
+    des types de cellules (une chaîne de `isa` écrite à la main serait de nouveau
+    inférée comme un appel dynamique, et une liste manuelle se désynchronise) ;
+ 4. `_build_faces!` se réduit à l'assemblage des quatre connectivités.
+
+ Numérotation préservée par construction : les faces restent parcourues cellule
+ par cellule, dans l'ordre `faces2nodes`, et une face partagée appartient
+ toujours à la première cellule qui la rencontre.
+
+ Validation :
+
+ | vérification | résultat |
+ |---|---|
+ | comparaison avec l'ancien algorithme (`/tmp/probe_faces_new.jl`) | identique (types de faces, `c2f`/`f2n`/`f2c`, offsets) sur `rectangle_mesh` **et** sur un maillage mixte Quad4+Tri3 |
+ | `test/juliac/run.jl` de Bcube (branche de base) | échoue : 2 erreurs `--trim=safe`, `f2n_from_c2n` via `_build_faces!` |
+ | même cas avec le correctif | 0 erreur, sortie binaire identique à Julia |
+ | `test/juliac/mesh.jl` (fixtures `small_mixed_mesh`, `mixed_arity_mesh`) | vert |
+ | suites `test/mesh/*` de Bcube | 412/412 |
+
+ Branche : `dev/trim-safe-mixed-cell-faces`, dérivée de
+ `dev/juliac-trimming-mesh` (dépôt local
+ `~/julia-workspace/Bcube-build-boundary-faces.jl`). Les fixtures ajoutées à
+ `test/juliac/` couvrent les deux cas de mélange : même arité (Quad4+Tri3, arêtes
+ partagées) et arités différentes (Tetra4+Pyra5).
+
+ **Mise à jour du 16/12/2026 (soir).** La branche amont a remplacé ce correctif
+ par une version simplifiée (`3d468a4`, « Simplify face construction for
+ conforming meshes ») : `src/mesh/mesh.jl` revient à la version de base et seule
+ `f2n_from_c2n(…, ::AbstractVector)` est réécrite (`map` + `SVector`). Effet
+ mesuré sur le lecteur : **16 erreurs `--trim=safe`** sur `two_quads` comme sur
+ `mixed_quads_tris`, toutes dans `_build_faces!` ; la sonde de Bcube, elle, reste
+ à 0 erreur (ses fixtures n'utilisent que deux types de cellules, donc le
+ découpage d'union de Julia s'applique, contrairement aux alias à 7/5 membres du
+ lecteur). La simplification apporte par ailleurs deux choses à garder :
+ `facetypes(::Type{Tetra10_t})` corrigé (3 → 4 faces, `BoundsError` sinon) et des
+ fixtures plus exigeantes. Détail et recommandations : `§11.11` et le rapport
+ `RAPPORT_BUILD_FACES_TRIM.md` du dépôt Bcube.
+
+### 11.10 J4 : lecteur `@main` compilable (16/12/2026)
+
+ Après le correctif amont, la vérification `--trim=safe` des trois cas
+ (`two_quads`, `mixed_quads_tris`, `structured_2d`) est passée de 124 à 0 erreur.
+ Les causes restantes étaient toutes dans BcubeCGNS, et quatre familles de
+ correctifs ont suffi.
+
+ 1. **Message `println` sur `Base.stdout`** (`compute_space_dim`) : `println(x)`
+    se résout en `print(stdout::IO, …)`, or `Base.stdout` est typé `IO` de façon
+    abstraite. `compute_space_dim` réimplémente donc localement la cascade de
+    Bcube (`_compute_space_dim`) avec `println(Core.stdout, msg)` — même texte,
+    appel concret. C'était le seul appel à Bcube resté non inférable.
+ 2. **`Union{Nothing, CGNSNode}` non rétréci** : `get_child(…; required = true)`
+    lève bien sur absence, mais son type de retour reste une `Union`, donc la
+    branche `nothing` est compilée et appelle `get_children(::Nothing)`, qui n'a
+    pas de méthode (`read_grid_coordinates`, `read_bc_selection`). Un garde
+    explicite (`isnothing(x) && error(…)`) rétrécit le type. Pour
+    `read_bc_selection`, le prédicat est remplacé par un ensemble de labels
+    (`get_child_from_labels`, nouveau dans `searching.jl`) : une fermeture
+    arrivant par un appel à mots-clés est inférée comme `Function` abstrait.
+ 3. **Variables encagées (`Core.Box`)** dans `_read_bc_struct` : `points` y était
+    assigné dans trois branches *et* lu par les fermetures des compréhensions ;
+    Julia l'encage, et toute lecture devient `Any` (d'où `Generator`, `Filter`,
+    `first`, `iterate`, `all`, `<=` non résolus). Correctif : une variable par
+    branche (`vertex_points`, `edge_points`, `face_points`), `normal` calculé par
+    une fonction dédiée (`_structured_bc_axis`) pour rester un `Int` (et non
+    `Union{Nothing, Int}`), et extraction du calcul de coin dans
+    `_corner_vertex_index` pour que la fermeture `ntuple` ne capture plus les
+    variables de boucle.
+ 4. **Formes génériques dynamiques** : `sort!(unique(vcat(faces...)))` dans
+    `match_poly_cell` (`vcat` sur un splat de longueur runtime ⇒ `Vector{Any}`),
+    `sum(points)/length(points)` sur un `Vector{Vector{Float64}}` (⇒
+    `reduce_empty(::Type{Vector{Float64}})`) et
+    `cgns_entity_to_bcube_entity(code)` avec `code` runtime (⇒ `Union` de 15
+    entités, donc `faces2nodes` et le backtracking dynamiques). Correctifs :
+    `sorted_unique_nodes`, accumulation explicite du centre, et
+    `_match_poly_shell(faces, vertices, ::Val{code}, …)` appelé quatre fois avec
+    des `Val` littéraux. `_recursive_parse` construit aussi son
+    `Dict{String,Any}` par boucle explicite (une compréhension passait par
+    `grow_to!`/`Pair` dynamiques).
+
+ Résultat (`test/juliac/run.jl`, JuliaC 0.3.12, `--trim=safe`, Julia 1.13.4) :
+
+ | cas | erreurs | sortie compilée vs Julia |
+ |---|---|---|
+ | `two_quads` | 0 | 21 lignes identiques |
+ | `mixed_quads_tris` | 0 | 22 lignes identiques |
+ | `structured_2d` | 0 | 26 lignes identiques |
+
+ Rappel de méthode : `Base.return_types` et `code_typed(…; optimize = true)` sur
+ la fonction visée suffisent à localiser une valeur inférée `Any` (les
+ `Core.getfield(…, :contents)` sur un `Core.Box` trahissent l'encagement) ; une
+ compilation JuliaC complète ne sert qu'à confirmer.
+
+#### 11.10.1 Régressions révélées par la validation complète
+
+La suite `Pkg.test()` a montré que trois contrats implicites du décodeur avaient
+été perdus en rendant le code inférable. Ils ont été rétablis à la source, pas
+en assouplissant les tests :
+
+ 1. **`NumberOfZones` strict** (`validate_zone_activation`) : le passage de
+    `get_value` (valeur brute) à `get_ints` (promotion + aplatissement) faisait
+    accepter un tableau réel, booléen ou matriciel (`[1.0, 1.0]`, `[true, true]`,
+    `[1 1]`). Le genre et le rang stockés sont de nouveau vérifiés sur la valeur
+    brute (`Vector{Int32}`/`Int64`/`Int`) avant la conversion.
+ 2. **`C1` à trois dimensions** (`read_data`) : `extract_strings` n'accepte plus
+    qu'une `Matrix{UInt8}` (retour concret), mais le writer écrit
+    `ZonePointers` en `(32, 1, nsteps)` (SIDS, axe de pas explicite). Nouvelle
+    `extract_string_matrix(::Array{UInt8,3})` qui replie l'axe de pas dans les
+    colonnes puis restaure `(n, nsteps)` : la matrice de chaînes attendue par
+    `get_string_matrix` est préservée, avec un type concret.
+ 3. **Appel ECLIPPS et BC absentes** (`extract_eclipps_tree`,
+    `_cgns_mesh_to_bcube_mesh`) : `cgns_mesh_to_bcube_mesh` n'existe plus qu'en
+    version `(zoneCGNS, ::Val{D})`, donc l'extraction ECLIPPS dispatch sur la
+    dimension de la facette (`Val(2)` pour une zone 3D, `Val(1)` pour une zone
+    2D), et une zone sans aucun enregistrement de BC (`bcs === nothing`) est
+    normalisée en `boundary_records_empty()` avant `mesh_with_boundaries` : le
+    type de `Mesh` décodé reste indépendant du contenu du fichier.
+
+Validation finale (Julia 1.13.4, Bcube local `dev/trim-safe-mixed-cell-faces`) :
+`Pkg.test()` 447/447, `test/static_hdf5` 41/41 (9 contrôles croisés sautés hors
+ligne), `test/jld2` 3 + 1 broken (inchangé), et le contrôle `--trim=safe` des
+trois cas de `test/juliac/` reste à 0 erreur avec sortie identique.
+
+### 11.11 Hypothèse de maillage conforme (16/12/2026)
+
+**Règle retenue : BcubeCGNS ne lit que des maillages conformes. Un fichier non
+conforme est refusé par une erreur explicite.** L'hypothèse porte sur le cœur du
+lecteur (construction du `Mesh`), donc sur toutes les entrées : fichiers CGNS,
+patchs ECLIPPS et futur chemin d'écriture.
+
+Définition : une zone est conforme si deux cellules partagent soit une face
+entière — même ensemble de nœuds, donc même type de face — soit rien. Aucune
+face n'a plus de deux cellules adjacentes, et aucun nœud n'est « suspendu » sur
+une face (pas de face de cellule fine recouvrant une partie d'une face de
+cellule grossière).
+
+Pourquoi l'hypothèse est nécessaire :
+
+- `Bcube._build_faces!` identifie une face par l'ensemble de ses nœuds
+  (`Set{f2n}`) et suppose donc que les deux cellules décrivent la face à
+  l'identique. Hors conformité, l'interface produit **deux** faces distinctes,
+  chacune avec une seule cellule : elles sont alors traitées comme des faces de
+  bord, sans aucune erreur, et les connectivités `c2f`/`f2c` sont silencieusement
+  fausses (faces de bord fantômes, flux mal assemblé, groupes de bord
+  incohérents).
+- Une face revendiquée par trois cellules ou plus écrase la cellule droite
+  (`f2c` ne représente que deux cellules) : même conséquence, sans erreur.
+- Les jalons suivants en héritent : écriture (J5), extraction ECLIPPS (J6) et
+  tout consommateur Bcube (assemblage).
+
+Contrôle à implémenter, dans `src/cgns/decode.jl` autour de
+`_cgns_mesh_to_bcube_mesh` :
+
+1. **comptage des faces de cellules par ensemble de nœuds.** Une passe sur
+   `zoneCGNS.c2t`/`c2n` (via `Bcube.f2n_from_c2n`) construit
+   `Dict{Set{Int}, Int}` ; toute face comptée plus de deux fois lève
+   `error("non-conforming zone: face … shared by N cells")`.
+2. **interface non appariée.** Après `mesh_with_boundaries`, toute face comptée
+   une seule fois doit appartenir à un groupe de bord. Une face « extérieure »
+   qu'aucun `BC_t` ne revendique est une interface non appariée (nœud suspendu)
+   et lève la même erreur. Ce contrôle n'est possible que si la zone déclare des
+   `BC_t` ; une zone sans aucun `BC_t` ne permet pas de distinguer un bord non
+   tagué d'une interface non appariée, cas explicitement documenté comme
+   supposant la conformité.
+3. Le coût est celui d'une passe sur les faces de cellules, du même ordre que
+   `_build_faces!` ; il peut être factorisé avec le comptage déjà fait pour
+   dimensionner les connectivités. Comme il manipule les mêmes types de
+   cellules, il doit être écrit avec la même contrainte d'inférence (dispatch
+   par type de cellule), sans quoi il réintroduit à lui seul des appels non
+   résolus sous `--trim=safe`.
+
+Tests associés : les fixtures de J4 sont conformes (elles doivent le rester), et
+un cas négatif construit **en mémoire** doit lever l'erreur. Cas proposé, un
+maillage « en T » : un grand quadrangle dont l'arête inférieure porte un nœud
+milieu, ce nœud étant partagé par deux petits quadrangles placés dessous. Le
+grand quadrangle voit une face `(n1, n3)` tandis que les petits voient
+`(n1, n2)` et `(n2, n3)` : aucune face n'est comptée deux fois, donc le point 1
+ne déclenche pas, et c'est le point 2 — faces à une seule cellule qu'aucun
+`BC_t` ne revendique — qui doit lever l'erreur.
+
+Statut : hypothèse et contrôle décrits ici ; l'implémentation et son test sont
+planifiés en « Étape 6 » du plan d'exécution J4 (§6). Deux points d'attention :
+
+- l'hypothèse ne dispense **pas** du correctif d'inférence de `_build_faces!`
+  (§11.9). Elle rend l'algorithme correct, pas compilable : la boucle actuelle
+  ne tient que par le découpage d'union de Julia, plafonné à quatre membres,
+  alors que le lecteur déclare sept types possibles en 2D (`CellEntity2D`) et
+  cinq en 3D (`CellEntity3D`) ;
+- la version simplifiée de `_build_faces!` actuellement sur la branche amont
+  (`3d468a4`, `f2n_from_c2n` réécrit avec `map`) est validée par la sonde de
+  Bcube (unions à deux membres seulement) mais **échoue sur le lecteur**
+  (16 erreurs `--trim=safe` sur `two_quads` comme sur `mixed_quads_tris`). Le
+  détail, les mesures et les options sont dans le rapport du dépôt Bcube
+  (`RAPPORT_BUILD_FACES_TRIM.md`).
 

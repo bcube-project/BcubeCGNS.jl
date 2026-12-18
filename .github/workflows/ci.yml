@@ -169,3 +169,34 @@ jobs:
         run: |
           julia --startup-file=no --project=test/static_hdf5 test/static_hdf5/runtests.jl
 
+  # JuliaC build (plan J4, §9.1). Compiles a few read-only case scripts with
+  # `--trim=safe`, runs each binary and compares its output to the same script
+  # run by Julia. Linux only, like the StaticHDF5 job; the case scripts load
+  # StaticHDF5 and never HDF5.jl (plan decision #3). Compilation is serial, one
+  # process at a time (`JULIA_NUM_PRECOMPILE_TASKS=1`).
+  juliac:
+    name: JuliaC trimming - ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    if: contains(github.event.pull_request.labels.*.name, 'draft') == false
+    strategy:
+      matrix:
+        os:
+          - ubuntu-latest
+    env:
+      JULIA_NUM_PRECOMPILE_TASKS: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - uses: julia-actions/setup-julia@latest
+        with:
+          version: '1.13'
+      - uses: julia-actions/cache@v2
+      - name: Instantiate the JuliaC test environment
+        run: |
+          julia --startup-file=no --project=test/juliac -e '
+            using Pkg
+            Pkg.instantiate()'
+      - name: Compare Julia and JuliaC output
+        run: julia --startup-file=no test/juliac/run.jl
+

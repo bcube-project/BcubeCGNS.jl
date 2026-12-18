@@ -46,12 +46,7 @@ function Bcube.read_file(
     timestep = nothing,
     kwargs...,
 )
-    handle = CGNS.open_cgns_file(handler, filepath)
-    tree = try
-        CGNS.hdf5_to_node(handler, handle)
-    finally
-        CGNS.close_cgns_file(handler, handle)
-    end
+    tree = read_cgns_tree(handler, filepath)
     return read_tree(
         tree;
         domains,
@@ -62,6 +57,45 @@ function Bcube.read_file(
         timestep,
         kwargs...,
     )
+end
+
+"""
+    read_cgns_tree(handler, filepath) -> CGNSNode
+
+Decode the whole CGNS tree of `filepath` through the backend contract.
+
+Shared by `Bcube.read_file` and `read_file_dim`; the file is opened in read-only
+mode and always closed.
+"""
+function read_cgns_tree(handler, filepath::String)
+    handle = CGNS.open_cgns_file(handler, filepath)
+    return try
+        CGNS.hdf5_to_node(handler, handle)
+    finally
+        CGNS.close_cgns_file(handler, handle)
+    end
+end
+
+"""
+    read_file_dim(handler, filepath, ::Val{D}; kwargs...) -> (; mesh, data, refState)
+
+Read a single-zone CGNS/HDF5 file whose effective topological dimension is
+exactly `D` (one of 1, 2, 3).
+
+This is the dimension-specialized counterpart of `Bcube.read_file`: `D` is a
+type parameter, so the decoded `Mesh` has a concrete Julia type. `Bcube.read_file`
+cannot offer that because it dispatches on a dimension read from the file, and
+a `Mesh` type union over every supported dimension collapses to an abstract
+`Mesh` (Julia keeps at most three `tmerge` variants), which `--trim=safe`
+rejects. The compiled test cases therefore call this entry point, which *checks*
+the dimension instead of branching on it (plan §6 J4 step 4, §11.7).
+
+Divergence from the computed dimension raises an error. All other arguments and
+the return value are those of `Bcube.read_file`.
+"""
+function read_file_dim(handler, filepath::String, ::Val{D}; kwargs...) where {D}
+    tree = read_cgns_tree(handler, filepath)
+    return read_tree_dim(tree, Val(D); kwargs...)
 end
 
 """
@@ -85,8 +119,38 @@ lower-dimensional unstructured reads select stored boundary elements instead.
 Requested full-zone CellCenter arrays cannot be associated with that selection;
 mesh-only and Vertex-only reads remain valid.
 """
-function read_tree(
-    tree;
+function read_tree(tree; kwargs...)
+    # The effective dimension (after a `topodim` override) is a runtime value;
+    # it is dispatched once here on `Val` so that `read_tree_dim` is fully typed.
+    # This is the generic entry point: it merges the supported dimensions, so its
+    # own return type is not concrete (see `read_file_dim` for the compiled path).
+    base = get_cgns_base(tree)
+    dims = get_ints(base)
+    topodim = get(kwargs, :topodim, 0)
+    dim = topodim > 0 ? topodim : dims[1]
+    if dim == 1
+        return read_tree_dim(tree, Val(1); kwargs...)
+    elseif dim == 2
+        return read_tree_dim(tree, Val(2); kwargs...)
+    elseif dim == 3
+        return read_tree_dim(tree, Val(3); kwargs...)
+    end
+    error("Unsupported topological dimension $dim")
+end
+
+"""
+    read_tree_dim(tree, ::Val{D}; ...)
+
+Read one CGNS base/zone of effective topological dimension `D` into
+`(; mesh, data, refState)`.
+
+`D` is checked against the file (base cell dimension, or the `topodim`
+override) and then used as a type parameter, so the returned `mesh` has a
+concrete type. Everything else follows `read_tree`/`Bcube.read_file`.
+"""
+function read_tree_dim(
+    tree,
+    ::Val{D};
     domains = String[],
     varnames = nothing,
     topodim = 0,
@@ -94,7 +158,7 @@ function read_tree(
     verbose = false,
     timestep = nothing,
     kwargs...,
-)
+) where {D}
     isempty(domains) || throw(ArgumentError("Reading selected domains is not supported"))
 
     # Read (unique) CGNS base
@@ -104,10 +168,11 @@ function read_tree(
     refState = read_ref_state(cgnsBase)
 
     # Read base dimensions (topo and space)
-    dims = get_value(cgnsBase)
-    topodim = topodim > 0 ? topodim : dims[1]
+    dims = get_ints(cgnsBase)
+    dim = topodim > 0 ? topodim : dims[1]
+    dim == D || error("Requested topological dimension $D but the file has dimension $dim")
     zone_space_dim = dims[2]
-    verbose && println("topodim = $topodim, spacedim = $(zone_space_dim)")
+    verbose && println(Core.stdout, "topodim = $D, spacedim = $(zone_space_dim)")
 
     # Find the list of Zone_t and select the one matching the `timestep` argument
     zones = get_children(cgnsBase; label = CGNS.Zone_t)
@@ -122,15 +187,16 @@ function read_tree(
     zoneCGNS = read_zone(
         zone,
         varnames,
-        topodim,
+        D,
         spacedim,
         verbose;
-        validate_cell_count = topodim == dims[1],
+        validate_cell_count = D == dims[1],
         zone_dim = dims[1],
     )
 
-    # Build Bcube Mesh
-    mesh = cgns_mesh_to_bcube_mesh(zoneCGNS)
+    # Build Bcube Mesh: the cell dimension is now a type parameter (`Val(D)`), so
+    # `cgns_mesh_to_bcube_mesh` has a concrete `Mesh` type (plan §6 J4 step 1/4).
+    mesh = cgns_mesh_to_bcube_mesh(zoneCGNS, Val(D))
 
     # Build Bcube MeshCellData & MeshPointData
     if !isnothing(varnames)
@@ -163,11 +229,10 @@ function iterative_pointer(iterative, name, nsteps, step)
     isnothing(dataArray) && return nothing
 
     # Read the values
-    values = get_value(dataArray)
+    values = get_strings(dataArray)
 
     # Values should be a vector of strings and of length NumberOfSteps (nsteps)
-    (values isa AbstractVector{<:AbstractString} && length(values) == nsteps) ||
-        error("$name must contain $nsteps stored-step names")
+    length(values) == nsteps || error("$name must contain $nsteps stored-step names")
 
     # Read the names and select the `step`-th one.
     names = [strip(rstrip(v, '\0')) for v in values]
@@ -224,16 +289,26 @@ function validate_zone_activation(base, zone, iterative, nsteps, step)
         label = CGNS.DataArray_t,
         unique = true,
     )
-    numberOfZones = isnothing(node_NumberOfZones) ? nothing : get_value(node_NumberOfZones)
+    numberOfZones = if isnothing(node_NumberOfZones)
+        nothing
+    else
+        # Counts are a one-dimensional integer array. `get_ints` promotes the
+        # payload and flattens integer matrices, so the stored kind and shape are
+        # checked on the raw value first; real, boolean and matrix-valued counts
+        # are not zone counts (plan §11.10: `get_ints` replaced the raw value for
+        # inference and lost this strictness).
+        stored = get_value(node_NumberOfZones)
+        is_integer_vector =
+            stored isa Vector{Int32} || stored isa Vector{Int64} || stored isa Vector{Int}
+        is_integer_vector ||
+            error("NumberOfZones must contain $nsteps integer counts (zero or one)")
+        get_ints(node_NumberOfZones)
+    end
 
     # Check the size of the array `numberOfZones`, it must match `nsteps`
     if !isnothing(node_NumberOfZones)
-        (
-            numberOfZones isa AbstractVector{<:Integer} &&
-            !(eltype(numberOfZones) <: Bool) &&
-            length(numberOfZones) == nsteps &&
-            all(n -> n in (0, 1), numberOfZones)
-        ) || error("NumberOfZones must contain $nsteps integer counts (zero or one)")
+        (length(numberOfZones) == nsteps && all(n -> n in (0, 1), numberOfZones)) ||
+            error("NumberOfZones must contain $nsteps integer counts (zero or one)")
     end
 
     # Read ZonePointers, and make should only one Zone is targeted for step `step`
@@ -244,14 +319,12 @@ function validate_zone_activation(base, zone, iterative, nsteps, step)
             error("NumberOfZones: selected timestep has no active zone")
         return nothing
     end
-    zonePointers = get_value(node_ZonePointers)
+    zonePointers = get_string_matrix(node_ZonePointers)
 
     # Several checks about the ZonePointers node
     slots = isnothing(numberOfZones) ? 1 : maximum(numberOfZones)
-    (
-        zonePointers isa AbstractMatrix{<:AbstractString} &&
-        size(zonePointers) == (slots, nsteps)
-    ) || error("ZonePointers dimensions must match NumberOfZones and NumberOfSteps")
+    size(zonePointers) == (slots, nsteps) ||
+        error("ZonePointers dimensions must match NumberOfZones and NumberOfSteps")
 
     # All zone names should smaller than 32 chars.
     names = map(v -> strip(rstrip(v, '\0')), zonePointers)
@@ -301,7 +374,7 @@ function select_timestep(base, zone, timestep)
 
     # Check if a "timed" solution is expected.
     simulation = get_child(base; label = CGNS.SimulationType_t)
-    timed = !isnothing(simulation) && get_value(simulation) == "TimeAccurate"
+    timed = !isnothing(simulation) && value_as_string(simulation) == "TimeAccurate"
 
     # If no BaseIterativeData is present
     if isempty(all_BaseIterativeData)
@@ -319,11 +392,15 @@ function select_timestep(base, zone, timestep)
     end
 
     # Read BaseIterativeData
-    value = get_value(only(all_BaseIterativeData))
-    numberOfSteps = if value isa Number
-        value
-    elseif value isa AbstractArray && length(value) == 1
-        only(value)
+    value = value_plain(only(all_BaseIterativeData))
+    numberOfSteps = if value isa Integer && !(value isa Bool)
+        Int(value)
+    elseif value isa Vector{Int32} && length(value) == 1
+        Int(value[1])
+    elseif value isa Vector{Int64} && length(value) == 1
+        Int(value[1])
+    elseif value isa Vector{Int} && length(value) == 1
+        value[1]
     else
         nothing
     end
@@ -339,7 +416,7 @@ function select_timestep(base, zone, timestep)
             label = CGNS.DataArray_t,
             unique = true,
         )
-        (isnothing(node) || length(get_value(node)) == numberOfSteps) ||
+        (isnothing(node) || value_length(node) == numberOfSteps) ||
             throw(ArgumentError("$name length must equal NumberOfSteps"))
     end
 
@@ -410,7 +487,7 @@ function select_timestep(base, zone, timestep)
 end
 
 """
-    read_zone(zone, args...; validate_cell_count = false, zone_dim = nothing)
+    read_zone(zone, varnames, topo_dim, usr_space_dim, verbose; validate_cell_count = false, zone_dim = nothing)
 
 Dispatch one Zone_t to the structured or unstructured decoder.
 
@@ -422,18 +499,39 @@ independent of selected `topo_dim`, for field and BC-location validation.
 Return `(; coords, c2t, c2n, bcs, fSols, vtx_ln_to_gn, cell_ln_to_gn)`:
 coordinates are `(nvertices, spacedim)`, types have one CGNS code per cell,
 and connectivity concatenates one-based vertex IDs in cell/corner order.
-Absolute IDs follow local vertex/cell order. BCs are records or `nothing`;
-solutions are a name-keyed dictionary or `nothing`. See the specialized
-readers for supported encodings and validation. Invalid ZoneType asserts.
+Absolute IDs are `Vector{Int}` (default numbering or stored global IDs). BCs
+are records or an empty vector; solutions are a name-keyed dictionary or
+`nothing`. See the specialized readers for supported encodings and validation.
+Invalid ZoneType asserts.
+
+The arguments are spelled out (rather than `args...`) because forwarding a
+runtime-length tuple is an unresolved call under `--trim=safe` (plan §6 J4
+step 2).
 """
-function read_zone(zone, args...; validate_cell_count = false, zone_dim = nothing)
+function read_zone(
+    zone,
+    varnames,
+    topo_dim,
+    usr_space_dim,
+    verbose;
+    validate_cell_count = false,
+    zone_dim = nothing,
+)
     # Zone type
     zoneType = read_zone_type(zone)
 
     if zoneType == "Unstructured"
-        read_zone_unstr(zone, args...; validate_cell_count, zone_dim)
+        return read_zone_unstr(
+            zone,
+            varnames,
+            topo_dim,
+            usr_space_dim,
+            verbose;
+            validate_cell_count,
+            zone_dim,
+        )
     elseif zoneType == "Structured"
-        read_zone_struct(zone, args...)
+        return read_zone_struct(zone, varnames, topo_dim, usr_space_dim, verbose)
     else
         error("Unhandled ZoneType ($zoneType)")
     end
@@ -499,8 +597,8 @@ function read_zone_unstr(
 )
 
     # Number of elements
-    nvertices, ncells, nbnd = get_value(zone)
-    verbose && println("nvertices = $nvertices, ncells = $ncells")
+    nvertices, ncells, nbnd = get_sizes3(zone)
+    verbose && println(Core.stdout, "nvertices = $nvertices, ncells = $ncells")
 
     # Read GridCoordinates
     coords = read_grid_coordinates(zone, topo_dim, usr_space_dim, verbose)
@@ -539,7 +637,7 @@ function read_zone_unstr(
 
     # Read all BCs and then keep only the ones whose topo dim is equal to the base topo dim minus 1
     bcs = read_zoneBC(zone, elts, verbose; zone_dim)
-    if !isnothing(bcs)
+    if !isempty(bcs)
         if validate_cell_count
             for bc in bcs
                 (bc.bcdim == -1 || bc.bcdim == topo_dim - 1) || error(
@@ -586,11 +684,16 @@ function read_maia_unstr_numbering(zone, nvertices, cell_ids, verbose)
         unique = true,
     )
     if isnothing(maia_gnum)
-        vtx_ln_to_gn = 1:nvertices
+        # `collect` (not a `UnitRange`) so the structured and unstructured
+        # readers return the same NamedTuple type: a `Union{UnitRange, Vector}`
+        # would make `read_zone`'s result a union of two record types and the
+        # decoded `Mesh` type abstract after merging (`--trim=safe`, plan §6 J4
+        # step 2).
+        vtx_ln_to_gn = collect(1:nvertices)
         cell_ln_to_gn = cell_ids
-        verbose && println("Default global numbering set")
+        verbose && println(Core.stdout, "Default global numbering set")
     else
-        vtx_ln_to_gn = get_value(
+        vtx_ln_to_gn = get_ints(
             get_child(
                 maia_gnum;
                 name = "Vertex",
@@ -599,7 +702,7 @@ function read_maia_unstr_numbering(zone, nvertices, cell_ids, verbose)
                 unique = true,
             ),
         )
-        cell_ln_to_gn = get_value(
+        cell_ln_to_gn = get_ints(
             get_child(
                 maia_gnum;
                 name = "Cell",
@@ -608,7 +711,7 @@ function read_maia_unstr_numbering(zone, nvertices, cell_ids, verbose)
                 unique = true,
             ),
         )
-        verbose && println("Maia global numbering set")
+        verbose && println(Core.stdout, "Maia global numbering set")
     end
 
     return vtx_ln_to_gn, cell_ln_to_gn
@@ -646,6 +749,87 @@ function filter_volumic_cells!(c2t, c2n, cell_ids, elt, topo_dim)
 end
 
 """
+    structured_connectivity_1d(ncells_struct, nvertices_struct) -> (c2n, c2t)
+
+Bar2 connectivity of a 1D structured zone (i fastest), with the CGNS element
+code per cell.
+"""
+function structured_connectivity_1d(ncells_struct, nvertices_struct)
+    n1 = nvertices_struct[1]
+    nc1 = ncells_struct[1]
+    c2n = Vector{Int}(undef, 2 * nc1)
+    for i in 1:nc1
+        c2n[2i - 1] = i
+        c2n[2i] = i + 1
+    end
+    return c2n, fill(BCUBE_ENTITY_TO_CGNS_ENTITY[Bcube.Bar2_t], nc1)
+end
+
+"""
+    structured_connectivity_2d(ncells_struct, nvertices_struct) -> (c2n, c2t)
+
+Quad4 connectivity of a 2D structured zone (i fastest), with the CGNS element
+code per cell.
+"""
+function structured_connectivity_2d(ncells_struct, nvertices_struct)
+    n1, n2 = nvertices_struct[1], nvertices_struct[2]
+    nc1, nc2 = ncells_struct[1], ncells_struct[2]
+    c2n = Vector{Int}(undef, 4 * nc1 * nc2)
+    pos = 0
+    for j in 1:nc2, i in 1:nc1
+        I11 = i + (j - 1) * n1
+        c2n[pos += 1] = I11
+        c2n[pos += 1] = I11 + 1
+        c2n[pos += 1] = I11 + 1 + n1
+        c2n[pos += 1] = I11 + n1
+    end
+    return c2n, fill(BCUBE_ENTITY_TO_CGNS_ENTITY[Bcube.Quad4_t], nc1 * nc2)
+end
+
+"""
+    structured_connectivity_3d(ncells_struct, nvertices_struct) -> (c2n, c2t)
+
+Hexa8 connectivity of a 3D structured zone (i fastest), with the CGNS element
+code per cell.
+"""
+function structured_connectivity_3d(ncells_struct, nvertices_struct)
+    n1, n2 = nvertices_struct[1], nvertices_struct[2]
+    nc1, nc2, nc3 = ncells_struct[1], ncells_struct[2], ncells_struct[3]
+    c2n = Vector{Int}(undef, 8 * nc1 * nc2 * nc3)
+    pos = 0
+    for k in 1:nc3, j in 1:nc2, i in 1:nc1
+        I11 = i + (j - 1) * n1 + (k - 1) * n1 * n2
+        c2n[pos += 1] = I11
+        c2n[pos += 1] = I11 + 1
+        c2n[pos += 1] = I11 + 1 + n1
+        c2n[pos += 1] = I11 + n1
+        c2n[pos += 1] = I11 + n1 * n2
+        c2n[pos += 1] = I11 + 1 + n1 * n2
+        c2n[pos += 1] = I11 + 1 + n1 + n1 * n2
+        c2n[pos += 1] = I11 + n1 + n1 * n2
+    end
+    return c2n, fill(BCUBE_ENTITY_TO_CGNS_ENTITY[Bcube.Hexa8_t], nc1 * nc2 * nc3)
+end
+
+"""
+    format_ints(values) -> String
+
+Format a small integer vector as `"a, b, c"`.
+
+Used by the verbose messages: printing an array view goes through `show`'s
+circular-reference machinery (`printstyled`), which `JuliaC --trim` cannot
+resolve, while concatenating the formatted elements stays concrete.
+"""
+function format_ints(values)
+    text = ""
+    for (index, value) in enumerate(values)
+        index > 1 && (text *= ", ")
+        text *= string(value)
+    end
+    return text
+end
+
+"""
     read_zone_struct(zone, varnames, topo_dim, usr_space_dim, verbose)
 
 Convert a full structured zone of dimension 1, 2 or 3 to Bar2/Quad4/Hexa8
@@ -662,7 +846,7 @@ structured Maia global numbering is currently ignored with a warning.
 """
 function read_zone_struct(zone, varnames, topo_dim, usr_space_dim, verbose)
     # Number of elements
-    zonedims = get_value(zone)
+    zonedims = get_int_matrix(zone)
     (topo_dim in 1:3 && size(zonedims) == (topo_dim, 3)) ||
         error("Structured zone dimensions must match topodim in 1:3")
     nvertices_struct = view(zonedims, 1:topo_dim, 1)
@@ -670,52 +854,37 @@ function read_zone_struct(zone, varnames, topo_dim, usr_space_dim, verbose)
     ncells_struct = view(zonedims, 1:topo_dim, 2)
     ncells = prod(ncells_struct)
     verbose && println(
-        "nvertices = $(nvertices_struct) ($nvertices), ncells = $(ncells_struct) ($ncells)",
+        Core.stdout,
+        "nvertices = [$(format_ints(nvertices_struct))] ($nvertices), " *
+        "ncells = [$(format_ints(ncells_struct))] ($ncells)",
     )
     (all(nvertices_struct .>= 2) && all(ncells_struct .== nvertices_struct .- 1)) ||
         error("Structured cell sizes must equal vertex sizes minus one")
 
-    # Numbering conversion struct->unstr
-    N = length(ncells_struct)
-    tdims_cell = ntuple(l -> 1:ncells_struct[l], N)
-    ijk2I = LinearIndices(Dims(nvertices_struct))
-
     # Read GridCoordinates
     coords = read_grid_coordinates(zone, topo_dim, usr_space_dim, verbose)
 
-    # Read all elements
-    if topo_dim == 3
-        c2n = [
-            (
-                ijk2I[i, j, k],
-                ijk2I[i + 1, j, k],
-                ijk2I[i + 1, j + 1, k],
-                ijk2I[i, j + 1, k],
-                ijk2I[i, j, k + 1],
-                ijk2I[i + 1, j, k + 1],
-                ijk2I[i + 1, j + 1, k + 1],
-                ijk2I[i, j + 1, k + 1],
-            ) for (i, j, k) in Iterators.product(tdims_cell...)
-        ]
-        c2t = fill(BCUBE_ENTITY_TO_CGNS_ENTITY[Bcube.Hexa8_t], ncells)
+    # Structured-to-unstructured connectivity. Built with explicit per-dimension
+    # loops: `LinearIndices(Dims(view(...)))` and `Iterators.product` over a
+    # runtime-length tuple both return abstract tuples, which would make the
+    # whole decoder dynamic (`--trim=safe`, plan §6 J4 step 2).
+    c2n, c2t = if topo_dim == 3
+        structured_connectivity_3d(ncells_struct, nvertices_struct)
     elseif topo_dim == 2
-        c2n = [
-            (ijk2I[i, j], ijk2I[i + 1, j], ijk2I[i + 1, j + 1], ijk2I[i, j + 1]) for
-            (i, j) in Iterators.product(tdims_cell...)
-        ]
-        c2t = fill(BCUBE_ENTITY_TO_CGNS_ENTITY[Bcube.Quad4_t], ncells)
+        structured_connectivity_2d(ncells_struct, nvertices_struct)
     elseif topo_dim == 1
-        c2n = [(i, i + 1) for i in tdims_cell[1]]
-        c2t = fill(BCUBE_ENTITY_TO_CGNS_ENTITY[Bcube.Bar2_t], ncells)
+        structured_connectivity_1d(ncells_struct, nvertices_struct)
     else
         error("Structured file with topodim = $(topo_dim) not implemented yet")
     end
-    c2n = collect(Iterators.flatten(c2n))
+    @assert length(c2t) == ncells
 
     # Read absolute indices
-    vtx_ln_to_gn = 1:nvertices
-    cell_ln_to_gn = 1:ncells
-    verbose && println("Default global numbering set")
+    # `collect` keeps the type identical to the unstructured reader (see
+    # `read_maia_unstr_numbering`).
+    vtx_ln_to_gn = collect(1:nvertices)
+    cell_ln_to_gn = collect(1:ncells)
+    verbose && println(Core.stdout, "Default global numbering set")
     maia_gnum = get_child(
         zone;
         name = ":CGNS#GlobalNumbering",
@@ -728,7 +897,7 @@ function read_zone_struct(zone, varnames, topo_dim, usr_space_dim, verbose)
 
     # Read all BCs and then keep only the ones whose topo dim is equal to the base topo dim minus 1
     bcs = read_zoneBC(zone, nothing, verbose)
-    if !isnothing(bcs)
+    if !isempty(bcs)
         filter!(bc -> (bc.bcdim == topo_dim - 1) || (bc.bcdim == -1), bcs)
     end
 
@@ -759,6 +928,12 @@ Non-Cartesian encodings are excluded.
 function read_grid_coordinates(zone, topo_dim, usr_space_dim, verbose)
     gridCoordinates =
         get_child(zone; label = CGNS.GridCoordinates_t, required = true, unique = true)
+    # `required = true` guarantees a match but the return type stays
+    # `Union{Nothing, CGNSNode}`; without this guard the `nothing` branch is
+    # compiled and calls `get_child(::Nothing)`, which has no method
+    # (`--trim=safe`, plan §6 J4 step 2).
+    isnothing(gridCoordinates) &&
+        error("Zone '$(get_name(zone))': missing GridCoordinates_t node")
     axes = [
         get_child(
             gridCoordinates;
@@ -773,10 +948,20 @@ function read_grid_coordinates(zone, topo_dim, usr_space_dim, verbose)
         "Cartesian coordinates must contain consecutive X/Y/Z axes for dimension $topo_dim",
     )
     nvertices, _, _ = get_zone_dims(zone)
-    arrays = [flatten_struct_to_unstr(get_value(n)) for n in axes[1:ncoords]]
+    # Concrete vector of the requested axes: `get_child` returns
+    # `Union{Nothing, CGNSNode}`, and calling `get_floats` on that union is
+    # unresolvable (no `Nothing` method) even though the `Nothing` case was
+    # already rejected above.
+    present = CGNSNode[n for n in axes[1:ncoords] if !isnothing(n)]
+    arrays = [get_floats(n) for n in present]
     all(a -> length(a) == nvertices, arrays) ||
         error("Coordinate array lengths must match Zone vertex count $nvertices")
-    coords = hcat(arrays...)
+    # Built column by column: `hcat(arrays...)` splats a runtime-length vector,
+    # which is an unresolved call (`--trim=safe`, plan §6 J4 step 2).
+    coords = Matrix{Float64}(undef, nvertices, length(arrays))
+    for (j, a) in enumerate(arrays)
+        coords[:, j] .= a
+    end
     space_dim =
         usr_space_dim > 0 ? usr_space_dim : compute_space_dim(topo_dim, coords; verbose)
     topo_dim <= space_dim <= ncoords || throw(
@@ -784,11 +969,13 @@ function read_grid_coordinates(zone, topo_dim, usr_space_dim, verbose)
             "Requested space dimension $space_dim is incompatible with $ncoords coordinate axes",
         ),
     )
-    return coords[:, 1:space_dim]
+    # Explicitly typed: the number of retained axes is a runtime value, so the
+    # slice alone would be inferred as an abstract `Matrix`.
+    return Matrix{Float64}(coords[:, 1:space_dim])
 end
 
 """
-    read_connectivity(node, reshape = false)
+    read_connectivity(node)
 
 Decode one Elements_t section with fixed-arity, MIXED (20), NGON (22) or
 NFACE (23) records.
@@ -805,16 +992,19 @@ including type prefixes; legacy MIXED streams without offsets are accepted.
 
 Return `(; erange, c2t, c2n, offsets, nelts, name)`: one type per element,
 flattened node IDs (signed face IDs for unresolved NFACE) without MIXED type
-prefixes, and zero-based offsets into that record array (length `nelts+1`). Original CGNS IDs follow `erange` order.
-`reshape=true` returns an `(nelts, arity)` matrix only for uniform arity;
-heterogeneous arity raises ArgumentError. Node bounds are checked by the
-owning zone reader. No input connectivity or offsets are mutated.
+prefixes, and zero-based offsets into that record array (length `nelts+1`).
+Original CGNS IDs follow `erange` order. Node bounds are checked by the owning
+zone reader. No input connectivity or offsets are mutated.
+
+The former `reshape` option (an `(nelts, arity)` matrix for uniform arity) was
+unused and is removed: it made the return type a `Union{Vector, Matrix}` and
+therefore every consumer of `c2n` dynamic (`--trim=safe`, plan §6 J4 step 2).
 """
-function read_connectivity(node, reshape = false)
+function read_connectivity(node)
     # Read ElementRange and ElementConnectivity nodes
     @assert get_label(node) == CGNS.Elements_t
     name = get_name(node)
-    code, _ = get_value(node)
+    code, _ = get_ints(node)
     range_node = get_child(
         node;
         name = "ElementRange",
@@ -822,8 +1012,8 @@ function read_connectivity(node, reshape = false)
         required = true,
         unique = true,
     )
-    bounds = get_value(range_node)
-    (length(bounds) == 2 && eltype(bounds) <: Integer && 1 <= bounds[1] <= bounds[2]) ||
+    bounds = get_ints(range_node)
+    (length(bounds) == 2 && 1 <= bounds[1] <= bounds[2]) ||
         error("Section '$name': invalid ElementRange")
     erange = bounds[1]:bounds[2]
     nelts = length(erange)
@@ -834,8 +1024,7 @@ function read_connectivity(node, reshape = false)
         required = true,
         unique = true,
     )
-    raw = vec(get_value(conn_node))
-    eltype(raw) <: Integer || error("Section '$name': connectivity must contain integers")
+    raw = get_ints(conn_node)
 
     # Parse connectivity
     c2t, c2n, offsets = if code in (CGNS_NGON_n, CGNS_NFACE_n)
@@ -844,15 +1033,6 @@ function read_connectivity(node, reshape = false)
         read_mixed_connectivity(node, raw, erange)
     else
         read_fixed_connectivity(node, code, raw, nelts)
-    end
-
-    # Reshape connectivity (nelts, n_nodes_by_elt) if asked
-    if reshape
-        arities = diff(offsets)
-        all(==(first(arities)), arities) || throw(
-            ArgumentError("Section '$name': cannot reshape heterogeneous element arities"),
-        )
-        c2n = permutedims(Base.reshape(c2n, first(arities), nelts))
     end
 
     return (; erange, c2t, c2n, offsets, nelts, name)
@@ -880,7 +1060,7 @@ function read_ngon_nface_connectivity(node, code, raw, nelts)
         required = true,
         unique = true,
     )
-    offsets = vec(get_value(offset_node))
+    offsets = get_ints(offset_node)
 
     # Check this offset array is correct
     (
@@ -934,8 +1114,8 @@ function read_mixed_connectivity(node, raw, erange)
         unique = true,
     )
     if !isnothing(offset_node)
-        supplied = vec(get_value(offset_node))
-        (eltype(supplied) <: Integer && supplied == starts) ||
+        supplied = get_ints(offset_node)
+        supplied == starts ||
             error("Section '$name': ElementStartOffset does not match MIXED records")
     end
     return c2t, c2n, offsets
@@ -983,11 +1163,11 @@ without sorting. Invalid range lengths and unsupported labels are rejected.
 function read_index(node)
     type = get_label(node)
     if type == CGNS.IndexRange_t
-        erange = get_value(node)
+        erange = get_ints(node)
         length(erange) == 2 || error("Unstructured index range requires two endpoints")
         return erange[1]:(erange[1] <= erange[2] ? 1 : -1):erange[2]
     elseif type == CGNS.IndexArray_t
-        return vec(get_value(node))
+        return get_ints(node)
     else
         error("Reading $type not implemented yet")
     end
@@ -1001,16 +1181,21 @@ for unstructured lookup (use `nothing` for structured zones).
 
 For `verbose`, see `Bcube.read_file`.
 
-Return BC records from `read_bc_unstr`, or `nothing` when absent or empty. Validate
-Vertex IDs against the zone vertex count. Structured selections are converted
-by `read_bc_struct` using multidimensional zone indices.
+Return the BC records from `read_bc_unstr`/`read_bc_struct` as a plain
+`Vector` (empty when the zone has no `ZoneBC_t` or no `BC_t`), so the caller
+never has to handle a `Union{Nothing, Vector}`. Validate Vertex IDs against the
+zone vertex count. Structured selections are converted by `read_bc_struct`
+using multidimensional zone indices.
 """
 function read_zoneBC(zone, elts, verbose; zone_dim = nothing)
     zoneBC = get_child(zone; label = CGNS.ZoneBC_t)
 
-    # Premature exit if no ZoneBC is present
-    (isnothing(zoneBC) || isempty(get_children(zoneBC; label = CGNS.BC_t))) &&
-        (return nothing)
+    # Empty vector (not `nothing`) when no ZoneBC is present: a
+    # `Union{Nothing, Vector{T}}` return would make every downstream MC/type
+    # inference branch on the union (`--trim=safe`, plan §6 J4 step 2).
+    if isnothing(zoneBC) || isempty(get_children(zoneBC; label = CGNS.BC_t))
+        return boundary_records_empty()
+    end
 
     # Read each BC
     bcs = if read_zone_type(zone) == "Unstructured"
@@ -1019,7 +1204,7 @@ function read_zoneBC(zone, elts, verbose; zone_dim = nothing)
             get_children(zoneBC; label = CGNS.BC_t),
         )
     else
-        dims = Int.(get_value(zone)[:, 1])
+        dims = get_int_matrix(zone)[:, 1]
         map(
             bc -> read_bc_struct(bc, dims, verbose),
             get_children(zoneBC; label = CGNS.BC_t),
@@ -1027,12 +1212,10 @@ function read_zoneBC(zone, elts, verbose; zone_dim = nothing)
     end
 
     # Check that the BC nodes id are not greater that the total number of nodes in the Zone
-    if !isnothing(bcs)
-        nvertices, _, _ = get_zone_dims(zone)
-        for bc in bcs
-            all(v -> 1 <= v <= nvertices, bc.bcnodes) ||
-                error("BC '$(bc.bcname)': vertex ID outside 1:$nvertices")
-        end
+    nvertices, _, _ = get_zone_dims(zone)
+    for bc in bcs
+        all(v -> 1 <= v <= nvertices, bc.bcnodes) ||
+            error("BC '$(bc.bcname)': vertex ID outside 1:$nvertices")
     end
 
     return bcs
@@ -1049,10 +1232,10 @@ Reject empty, noninteger, malformed or out-of-bounds selections. `dims` gives
 location-specific upper bounds (vertices or directional faces).
 """
 function structured_bc_indices(selection, dims, bcname)
-    ids = get_value(selection)
+    ids = get_int_matrix(selection)
 
     d = length(dims)
-    (ndims(ids) == 2 && size(ids, 1) == d && size(ids, 2) > 0 && eltype(ids) <: Integer) ||
+    (ndims(ids) == 2 && size(ids, 1) == d && size(ids, 2) > 0) ||
         error("BC '$bcname': expected a nonempty $d-row structured index array")
 
     isrange = get_label(selection) == CGNS.IndexRange_t
@@ -1070,13 +1253,43 @@ function structured_bc_indices(selection, dims, bcname)
 end
 
 """
+    boundary_record(bcname, bcnodes, bcdim, face_nodes)
+
+Build the boundary-patch record shared by the structured and unstructured BC
+readers.
+
+`face_nodes` is always a `Vector{Vector{Int}}` (empty for Vertex BCs, which have
+no explicit element faces), so both branches return the *same* concrete
+`NamedTuple` type. A `Union{Nothing, Vector{Vector{Int}}}` field would be split
+by inference into two return types, and `read_zoneBC`'s `map` would then produce
+an abstract `Vector` (`--trim=safe`, plan §6 J4 step 2). Callers test
+`isempty(bc.face_nodes)` to distinguish the two cases.
+"""
+function boundary_record(
+    bcname::String,
+    bcnodes::Vector{Int},
+    bcdim::Int,
+    face_nodes::Vector{Vector{Int}},
+)
+    return (; bcname, bcnodes, bcdim, face_nodes)
+end
+
+"""
+    boundary_records_empty()
+
+Return an empty `Vector` with the same (concrete) element type as
+`boundary_record`, for zones without boundary conditions.
+"""
+boundary_records_empty() = typeof(boundary_record("", Int[], 0, Vector{Int}[]))[]
+
+"""
     read_bc_name(bc)
 
 Return the FamilyName when present, otherwise the BC node name.
 """
 function read_bc_name(bc)
     family = get_child(bc; label = CGNS.FamilyName_t)
-    return isnothing(family) ? get_name(bc) : get_value(family)
+    return isnothing(family) ? get_name(bc) : get_string(family)
 end
 
 """
@@ -1086,7 +1299,7 @@ Return the BC GridLocation string, defaulting to Vertex.
 """
 function read_bc_location(bc)
     location = get_child(bc; label = CGNS.GridLocation_t)
-    return isnothing(location) ? "Vertex" : parse_to_string(get_value(location))
+    return isnothing(location) ? "Vertex" : value_as_string(location)
 end
 
 """
@@ -1094,15 +1307,85 @@ end
 
 Return the unique required IndexRange_t or IndexArray_t child.
 
-The owning structured/unstructured reader decodes its indices.
+The owning structured/unstructured reader decodes its indices. The label set is
+passed instead of a predicate because a closure reaching `get_child_from_predicate`
+through its keyword call is inferred as the abstract `Function`, making the search
+dynamic; the guard on the result also narrows the `Union{Nothing, CGNSNode}`
+return, whose `nothing` branch would call `get_children(::Nothing)` (no method).
+See `--trim=safe`, plan §11.10.
 """
 function read_bc_selection(bc)
-    return get_child_from_predicate(
+    selection = get_child_from_labels(
         bc,
-        n -> get_label(n) in (CGNS.IndexRange_t, CGNS.IndexArray_t);
+        (CGNS.IndexRange_t, CGNS.IndexArray_t);
         required = true,
         unique = true,
     )
+    isnothing(selection) && error("BC '$(get_name(bc))': missing index selection")
+    return selection
+end
+
+"""
+    structured_bc_indices(selection, dims, bcname, ::Val{D}) -> Vector{NTuple{D,Int}}
+
+Read structured PointList columns or inclusive PointRange endpoints of shape
+`(D, n)` into tuples, i fastest for ranges.
+
+Descending endpoints are allowed; list ordering is preserved without changing the source array.
+Reject empty, noninteger, malformed or out-of-bounds selections. `dims` gives
+location-specific upper bounds (vertices or directional faces).
+
+The dimension is a type parameter so that the tuples and the ranges built from
+`ntuple` stay concretely typed.
+"""
+function structured_bc_indices(selection, dims, bcname, ::Val{D}) where {D}
+    ids = get_int_matrix(selection)
+
+    (size(ids, 1) == D && size(ids, 2) > 0) ||
+        error("BC '$bcname': expected a nonempty $D-row structured index array")
+
+    isrange = get_label(selection) == CGNS.IndexRange_t
+    (!isrange || size(ids, 2) == 2) ||
+        error("BC '$bcname': PointRange requires two index columns")
+    all(1 <= ids[k, j] <= dims[k] for k in 1:D for j in axes(ids, 2)) ||
+        error("BC '$bcname': structured index outside location bounds")
+
+    if isrange
+        ranges = ntuple(k -> ids[k, 1]:(ids[k, 1] <= ids[k, 2] ? 1 : -1):ids[k, 2], Val(D))
+        return vec(collect(Iterators.product(ranges...)))
+    else
+        return [ntuple(k -> ids[k, j], Val(D)) for j in axes(ids, 2)]
+    end
+end
+
+"""
+    linear_vertex_index(::Val{D}, dims, p::NTuple{D,Int}) -> Int
+
+Column-major (i fastest) linear vertex index of structured index tuple `p`.
+
+Equivalent to `LinearIndices(Dims(dims))[p...]`, written explicitly because
+`Dims(::Vector)` and the splat both lose the tuple length.
+"""
+linear_vertex_index(::Val{1}, dims, p::NTuple{1, Int}) = p[1]
+linear_vertex_index(::Val{2}, dims, p::NTuple{2, Int}) = p[1] + (p[2] - 1) * dims[1]
+function linear_vertex_index(::Val{3}, dims, p::NTuple{3, Int})
+    return p[1] + (p[2] - 1) * dims[1] + (p[3] - 1) * dims[1] * dims[2]
+end
+
+"""
+    tuple_at(p::NTuple{D,Int}, axis) -> Int
+
+Return element `axis` of a structured index tuple.
+
+`p[axis]` with a runtime `axis` is the dynamic `getindex(::Tuple, ::Int)` that
+`JuliaC --trim` rejects, whereas the explicit branches keep the tuple indexing
+concrete for the axis values actually used (the axis is a structured direction).
+"""
+tuple_at(p::NTuple{1, Int}, axis) = p[1]
+tuple_at(p::NTuple{2, Int}, axis) = axis == 1 ? p[1] : p[2]
+function tuple_at(p::NTuple{3, Int}, axis)
+    axis == 1 && return p[1]
+    return axis == 2 ? p[2] : p[3]
 end
 
 """
@@ -1121,50 +1404,131 @@ are rejected. Generic FaceCenter and other locations are unsupported.
 
 Return `(; bcname, bcnodes, bcdim, face_nodes)` for the mesh adapter; Vertex
 BCs retain node-set semantics. FamilyName overrides the BC node name.
+
+`dims` has one entry per structured direction, so its length is dispatched on
+`Val` (`_read_bc_struct`) to keep every index tuple concrete.
 """
 function read_bc_struct(bc, dims, verbose)
+    d = length(dims)
+    if d == 1
+        return _read_bc_struct(bc, dims, verbose, Val(1))
+    elseif d == 2
+        return _read_bc_struct(bc, dims, verbose, Val(2))
+    elseif d == 3
+        return _read_bc_struct(bc, dims, verbose, Val(3))
+    end
+    error("Structured BC with $d dimensions is not supported")
+end
+
+function _read_bc_struct(bc, dims, verbose, ::Val{D}) where {D}
     bcname = read_bc_name(bc)
-    verbose && println("Reading BC '$bcname'")
+    verbose && println(Core.stdout, "Reading BC '$bcname'")
     location = read_bc_location(bc)
     index = read_bc_selection(bc)
-    d = length(dims)
-    linear = LinearIndices(Tuple(dims))
 
+    # Every local below is assigned at most once. A variable that is both read by
+    # a closure (the comprehensions) and assigned in another branch is boxed by
+    # Julia (`Core.Box`), and the boxed reads are `Any`: sorting them, comparing
+    # them or iterating them then becomes a dynamic call, which `--trim=safe`
+    # rejects (plan §11.10).
+
+    # `face_nodes` stays a `Vector{Vector{Int}}` in both branches (empty for a
+    # Vertex BC), so both returns share one concrete type.
     if location == "Vertex"
-        points = structured_bc_indices(index, dims, bcname)
-        return (;
-            bcname,
-            bcnodes = unique([linear[p...] for p in points]),
-            bcdim = -1,
-            face_nodes = nothing,
-        )
+        vertex_points = structured_bc_indices(index, dims, bcname, Val(D))
+        bcnodes = unique([linear_vertex_index(Val(D), dims, p) for p in vertex_points])
+        return boundary_record(bcname, bcnodes, -1, Vector{Int}[])
+    end
+
+    # Directional location -> structured axis; raises for unsupported locations.
+    normal = _structured_bc_axis(location, index, dims, bcname, Val(D))
+
+    bounds = [k == normal ? dims[k] : dims[k] - 1 for k in 1:D]
+    face_points = structured_bc_indices(index, bounds, bcname, Val(D))
+    all(p -> tuple_at(p, normal) in (1, dims[normal]), face_points) ||
+        error("BC '$bcname': selected face is not exterior")
+    # `D` is a type parameter, so `Val(D)` keeps the offsets tuple (and the
+    # product iterating over it) concretely typed.
+    offsets = Iterators.product(ntuple(k -> k == normal ? (0:0) : (0:1), Val(D))...)
+    face_nodes = Vector{Int}[]
+    for p in face_points
+        nodes = Int[]
+        for offset in offsets
+            push!(nodes, _corner_vertex_index(Val(D), dims, p, offset))
+        end
+        push!(face_nodes, nodes)
+    end
+
+    # `vcat(face_nodes...)` splats a runtime-length vector and is inferred as a
+    # `Union{Vector{Any}, Vector{Int}}`; the explicit loop stays concrete.
+    all_nodes = Int[]
+    for nodes in face_nodes
+        append!(all_nodes, nodes)
+    end
+
+    return boundary_record(bcname, unique(all_nodes), D - 1, face_nodes)
+end
+
+"""
+    _structured_bc_axis(location, index, dims, bcname, ::Val{D}) -> Int
+
+Structured direction (1-based axis) selected by the BC GridLocation `location`.
+
+`IFaceCenter`, `JFaceCenter` and `KFaceCenter` name their direction; a 2D
+`EdgeCenter` selection infers it from its single constant axis. Directional
+locations are rejected for a 1D zone and above the last direction.
+
+The axis is returned as an `Int` rather than a `Union{Nothing, Int}`: the
+`nothing` branch of `findfirst` has no `tuple_at` method, so capturing it in the
+callers' predicates would compile a call that cannot be resolved
+(`--trim=safe`, plan §11.10).
+"""
+function _structured_bc_axis(location, index, dims, bcname, ::Val{D}) where {D}
+    if location == "EdgeCenter" && D == 2
+        edge_points = structured_bc_indices(index, dims, bcname, Val(D))
+        first_point = first(edge_points)
+        # Explicit loops rather than `all` inside a comprehension: the predicate
+        # would capture the comprehension's axis variable, which Julia boxes.
+        candidates = Int[]
+        for k in 1:D
+            constant_on_axis = true
+            for p in edge_points
+                if tuple_at(p, k) != tuple_at(first_point, k)
+                    constant_on_axis = false
+                    break
+                end
+            end
+            constant_on_axis || continue
+            tuple_at(first_point, k) in (1, dims[k]) && push!(candidates, k)
+        end
+        length(candidates) == 1 || error("BC '$bcname': ambiguous EdgeCenter direction")
+        return only(candidates)
     end
 
     normal = findfirst(==(location), ("IFaceCenter", "JFaceCenter", "KFaceCenter"))
-    if location == "EdgeCenter" && d == 2
-        points = structured_bc_indices(index, dims, bcname)
-        candidates = [
-            k for k in 1:d if all(p -> p[k] == first(points)[k], points) &&
-                first(points)[k] in (1, dims[k])
-        ]
-
-        length(candidates) == 1 || error("BC '$bcname': ambiguous EdgeCenter direction")
-
-        normal = only(candidates)
-    end
-
-    (!isnothing(normal) && d >= 2 && normal <= d) ||
+    (isnothing(normal) || D < 2 || normal > D) &&
         error("BC '$bcname': unsupported structured GridLocation '$location'")
+    return normal
+end
 
-    bounds = [k == normal ? dims[k] : dims[k] - 1 for k in 1:d]
-    points = structured_bc_indices(index, bounds, bcname)
-    all(p -> p[normal] in (1, dims[normal]), points) ||
-        error("BC '$bcname': selected face is not exterior")
-    offsets = Iterators.product((k == normal ? (0:0) : (0:1) for k in 1:d)...)
-    face_nodes =
-        [[linear[ntuple(k -> p[k] + o[k], d)...] for o in offsets] |> vec for p in points]
+"""
+    _corner_vertex_index(::Val{D}, dims, p::NTuple{D,Int}, offset::NTuple{D,Int}) -> Int
 
-    return (; bcname, bcnodes = unique(vcat(face_nodes...)), bcdim = d - 1, face_nodes)
+Linear vertex index of the face corner `p + offset` of a structured face.
+
+`offset` holds 0 or 1 per direction. Written as a helper instead of an `ntuple`
+closure created inside the face loop: such a closure captures the loop
+variables, which Julia boxes, and the boxed reads make `tuple_at` dynamic
+(`--trim=safe`, plan §11.10). Here both tuples are plain arguments.
+"""
+function _corner_vertex_index(
+    ::Val{D},
+    dims,
+    p::NTuple{D, Int},
+    offset::NTuple{D, Int},
+) where {D}
+    corner = ntuple(k -> tuple_at(p, k) + tuple_at(offset, k), Val(D))
+    return linear_vertex_index(Val(D), dims, corner)
 end
 
 """
@@ -1189,15 +1553,17 @@ Vertex bounds are validated by `read_zoneBC` against the owning zone.
 """
 function read_bc_unstr(bc, elts, verbose; zone_dim = nothing)
     bcname = read_bc_name(bc)
-    verbose && println("Reading BC '$bcname'")
+    verbose && println(Core.stdout, "Reading BC '$bcname'")
     location = read_bc_location(bc)
     index = read_bc_selection(bc)
     ids = collect(read_index(index))
     isempty(ids) && error("BC '$bcname': empty selection")
 
+    # `face_nodes` stays a `Vector{Vector{Int}}` in both branches (empty for a
+    # Vertex BC), so both returns share one concrete type.
     # If GridLocation is vertex, early exit
     if location == "Vertex"
-        return (; bcname, bcnodes = unique(ids), bcdim = -1, face_nodes = nothing)
+        return boundary_record(bcname, unique(ids), -1, Vector{Int}[])
     end
 
     # If not, assert that grid location is FaceCenter or CellCenter
@@ -1225,12 +1591,14 @@ function read_bc_unstr(bc, elts, verbose; zone_dim = nothing)
     all(==(first(dimensions)), dimensions) ||
         error("BC '$bcname': selected elements have mixed dimensions")
 
-    return (;
-        bcname,
-        bcnodes = sort!(unique(vcat(face_nodes...))),
-        bcdim = first(dimensions),
-        face_nodes,
-    )
+    # `vcat(face_nodes...)` splats a runtime-length vector and is inferred as a
+    # `Union{Vector{Any}, Vector{Int}}`; the explicit loop stays concrete.
+    all_nodes = Int[]
+    for nodes in face_nodes
+        append!(all_nodes, nodes)
+    end
+
+    return boundary_record(bcname, sort!(unique(all_nodes)), first(dimensions), face_nodes)
 end
 
 """
@@ -1276,7 +1644,7 @@ function read_solution(zone, fs, varnames; verbose)
 
     # Read grid location and defaults to "Vertex" it not found
     node = get_child(fs; label = CGNS.GridLocation_t)
-    gridLocation = isnothing(node) ? "Vertex" : get_value(node)
+    gridLocation = isnothing(node) ? "Vertex" : value_as_string(node)
     gridLocation in ("Vertex", "CellCenter") ||
         error("FlowSolution '$name': unsupported GridLocation '$gridLocation'")
 
@@ -1291,14 +1659,11 @@ function read_solution(zone, fs, varnames; verbose)
         filter!(dArray -> get_name(dArray) in varnames, dArrays)
     end
     for array in dArrays
-        length(get_value(array)) == expected || error(
+        length(get_floats(array)) == expected || error(
             "FlowSolution '$name', array '$(get_name(array))': expected $expected values at $gridLocation",
         )
     end
-    data = Dict(
-        get_name(dArray) => flatten_struct_to_unstr(get_value(dArray)) for
-        dArray in dArrays
-    )
+    data = Dict(get_name(dArray) => get_floats(dArray) for dArray in dArrays)
 
     # Flow solution name
     name = get_name(fs)
@@ -1307,9 +1672,10 @@ function read_solution(zone, fs, varnames; verbose)
 end
 
 """
-    cgns_mesh_to_bcube_mesh(zoneCGNS)
+    cgns_mesh_to_bcube_mesh(zoneCGNS, ::Val{D})
 
-Convert the NamedTuple returned by `read_zone` to a Bcube Mesh.
+Convert the NamedTuple returned by `read_zone` to a Bcube Mesh, with the cell
+topological dimension `D` fixed by dispatch.
 
 Coordinate rows become nodes, CGNS codes map to Bcube entities, and flat one-based connectivity
 is partitioned by entity arity without changing cell/corner order. Preserve
@@ -1317,87 +1683,122 @@ absolute node/cell IDs. BC records may be `nothing` or an empty vector.
 Vertex BCs use exterior faces whose nodes are all selected. Element BCs use
 exact exterior face node sets; invalid or interior selections raise errors.
 Shared family names aggregate nodes and independently resolved patch faces.
+
+`D` is the topological dimension of the selected cells, known by the zone
+reader. The cell codes are mapped with `cgns_cell_entity(_, Val(D))`, whose
+return type is a `Union` of entities of dimension `D`, so the `Mesh` type is
+determined by `D` alone (plan §6 J4 step 1).
+
+The space dimension is the number of coordinate columns; it is not a type
+parameter of the input, so it is dispatched once here (`Node` is an
+`SVector{spaceDim}`, and `Bcube.Node(::Vector)` would size it at runtime, which
+`--trim=safe` refuses, plan §11.7).
 """
-function cgns_mesh_to_bcube_mesh(zoneCGNS)
-    nodes = [Bcube.Node(zoneCGNS.coords[i, :]) for i in 1:size(zoneCGNS.coords, 1)]
-    # nodes = map(row -> Bcube.Node(row), eachrow(zoneCGNS.coords)) # problem with Node + Slice
-
-    c2n = Int.(zoneCGNS.c2n)
-    c2t = map(cgns_entity_to_bcube_entity, zoneCGNS.c2t)
-    c2nnodes = map(nnodes, c2t)
-
-    if isnothing(zoneCGNS.bcs)
-        return Bcube.Mesh(
-            nodes,
-            c2t,
-            Bcube.Connectivity(c2nnodes, c2n);
-            absoluteNodeIndices = zoneCGNS.vtx_ln_to_gn,
-            absoluteCellIndices = zoneCGNS.cell_ln_to_gn,
-        )
-    else
-        names = unique([bc.bcname for bc in zoneCGNS.bcs])
-        # Name-keyed boundary groups, i.e. the non-deprecated `Mesh` entry point:
-        # Bcube sorts the names and packs `bc_nodes`/`bc_faces` itself.
-        bc_nodes = Dict{String, Vector{Int}}(
-            name => unique(
-                Int[v for bc in zoneCGNS.bcs if bc.bcname == name for v in bc.bcnodes],
-            ) for name in names
-        )
-        mesh = Bcube.Mesh(
-            nodes,
-            c2t,
-            Bcube.Connectivity(c2nnodes, c2n);
-            bc_nodes,
-            absoluteNodeIndices = zoneCGNS.vtx_ln_to_gn,
-            absoluteCellIndices = zoneCGNS.cell_ln_to_gn,
-        )
+function cgns_mesh_to_bcube_mesh(zoneCGNS, ::Val{D}) where {D}
+    naxes = size(zoneCGNS.coords, 2)
+    if naxes == 1
+        return _cgns_mesh_to_bcube_mesh(zoneCGNS, Val(D), Val(1))
+    elseif naxes == 2
+        return _cgns_mesh_to_bcube_mesh(zoneCGNS, Val(D), Val(2))
+    elseif naxes == 3
+        return _cgns_mesh_to_bcube_mesh(zoneCGNS, Val(D), Val(3))
     end
-    # Bcube resolves one Vertex patch per name exactly. Shared-family patches
-    # must resolve separately before union to avoid inventing connecting faces.
-    if all(bc -> isnothing(bc.face_nodes), zoneCGNS.bcs) &&
-       allunique(bc.bcname for bc in zoneCGNS.bcs)
-        return mesh
-    else
-        return exact_bc_faces(mesh, zoneCGNS.bcs)
-    end
+    error("Unsupported number of coordinate axes ($naxes)")
 end
 
 """
-    exact_bc_faces(mesh, bcs)
+    _cgns_mesh_to_bcube_mesh(zoneCGNS, ::Val{D}, ::Val{S})
 
-Rebuild boundary associations after node-based Mesh construction.
-
-Match each explicit BC element to one exterior face by its complete sorted node IDs;
-reject elements that are not mesh boundary faces. Vertex BCs retain per-patch
-node-set semantics. Shared-family patches union resolved face IDs and reported
-nodes, never vertex selections before resolution. First output BC wins for
-overlapping selections, as in Bcube.
-
-Return a mesh with consistent `bc_faces` and `f2bc` connectivity and unchanged geometry.
+Shared body of `cgns_mesh_to_bcube_mesh`: `D` is the cell topological dimension
+and `S` the space dimension, i.e. the number of `Node` coordinates.
 """
-function exact_bc_faces(mesh, bcs)
-    isempty(bcs) && return mesh
+function _cgns_mesh_to_bcube_mesh(zoneCGNS, ::Val{D}, ::Val{S}) where {D, S}
+    coords = zoneCGNS.coords
+    nodes = [Bcube.Node(Bcube.SVector{S}(@view coords[i, :])) for i in 1:size(coords, 1)]
 
-    # Bcube stores boundary groups and names in its own (sorted) order, which
-    # need not match CGNS child order. Tags must follow that same order.
-    names = collect(Bcube.boundary_names(mesh))
+    c2n = Int.(zoneCGNS.c2n)
+    c2t = cgns_cell_entities(zoneCGNS.c2t, Val(D))
+    c2nnodes = map(nnodes, c2t)
+
+    # The mesh is built without boundary groups and the boundary associations
+    # are always added afterwards by `mesh_with_boundaries`. Letting Bcube build
+    # them (`Mesh(...; bc_nodes)`) makes the `Mesh` type depend on whether the
+    # zone has BCs (`f2bc` present or not), and Bcube's own construction site is
+    # inferred as a two-member union; combined with the space-dimension branch
+    # this exceeds the compiler's union limit and the whole result collapses to
+    # an abstract `Mesh` (`--trim=safe`, plan §6 J4 step 2). `mesh_with_boundaries`
+    # reproduces Bcube's tagging rules exactly (see its docstring) and returns a
+    # single type for every zone.
+    mesh = Bcube.Mesh(
+        nodes,
+        c2t,
+        Bcube.Connectivity(c2nnodes, c2n);
+        absoluteNodeIndices = zoneCGNS.vtx_ln_to_gn,
+        absoluteCellIndices = zoneCGNS.cell_ln_to_gn,
+    )
+    # A zone with no BC *records at all* (`nothing`, e.g. the ECLIPPS surface
+    # patch built from a BC) is rebuilt exactly like a zone with an empty BC list:
+    # the boundaries are always reattached through `mesh_with_boundaries`, so the
+    # decoded `Mesh` type never depends on the file content (`--trim=safe`).
+    bcs = isnothing(zoneCGNS.bcs) ? boundary_records_empty() : zoneCGNS.bcs
+    return mesh_with_boundaries(mesh, bcs)
+end
+
+"""
+    mesh_with_boundaries(mesh, bcs)
+
+Attach boundary groups, boundary faces and the `f2bc` connectivity to a mesh
+built without boundary information, using the decoded CGNS BC records `bcs`.
+
+Group order and face tagging follow Bcube's `build_mesh`/`_build_boundary_faces!`:
+names are sorted, each exterior face belongs to the first matching group, and a
+group lists its faces in increasing face order. Vertex BCs keep node-set
+semantics (a face belongs to the patch when all its nodes are in the patch),
+while element BCs must resolve to one exterior face by their complete sorted
+node IDs. Shared-family patches union their resolved faces.
+
+Returning the rebuilt mesh unconditionally (including for zones without BCs,
+where `f2bc` is empty) is what keeps the decoded `Mesh` type independent of the
+file content (`--trim=safe`, plan §6 J4 step 2). The geometry is unchanged.
+"""
+function mesh_with_boundaries(mesh, bcs)
+    # Bcube stores boundary groups and names in sorted order, which need not
+    # match CGNS child order. Names are built explicitly (never through
+    # `Bcube.boundary_names(mesh)`, which is inferred `Any`, plan §11.8).
+    names = sort!(unique([bc.bcname for bc in bcs]))
     groups = [[bc for bc in bcs if bc.bcname == name] for name in names]
+    node_groups = Vector{Vector{Int}}(undef, length(names))
+    for (i, patches) in enumerate(groups)
+        nodes = Int[]
+        for bc in patches
+            append!(nodes, bc.bcnodes)
+        end
+        node_groups[i] = unique(nodes)
+    end
+
     f2n = Bcube.connectivities_indices(mesh, :f2n)
     f2c = Bcube.connectivities_indices(mesh, :f2c)
-    exterior = Dict(
-        Tuple(sort(collect(f2n[f]))) => f for f in 1:length(f2n) if length(f2c[f]) == 1
-    )
+    # Exterior faces keyed by their sorted node IDs. A `Vector{Int}` key keeps
+    # the dictionary operations concrete; a `Tuple` key would have a runtime
+    # length (`Tuple{Vararg{Int}}`), whose hashing and comparison are dynamic
+    # calls that JuliaC cannot resolve (`--trim=safe`).
+    exterior = Dict{Vector{Int}, Int}()
+    for f in 1:length(f2n)
+        length(f2c[f]) == 1 || continue
+        exterior[sort!(collect(f2n[f]))] = f
+    end
+
     tags = zeros(Int, length(f2n))
     faces = [Int[] for _ in groups]
     for (tag, patches) in enumerate(groups)
         selected = Int[]
         for bc in patches
-            patch_faces = if isnothing(bc.face_nodes)
+            patch_faces = if isempty(bc.face_nodes)
                 nodes = Set(bc.bcnodes)
                 [f for f in values(exterior) if all(in(nodes), f2n[f])]
             else
                 map(bc.face_nodes) do nodes
-                    key = Tuple(sort(nodes))
+                    key = sort!(Int.(nodes))
                     haskey(exterior, key) || error(
                         "BC '$(bc.bcname)': selected element is not an exterior mesh face",
                     )
@@ -1413,25 +1814,41 @@ function exact_bc_faces(mesh, bcs)
             end
         end
     end
+
     f2bc = Bcube.MeshConnectivity(
         :face,
         :face,
         Bcube.Connectivity(Int.(tags .> 0), tags[tags .> 0]),
     )
-    bc_faces = Bcube.Connectivity(faces)
+    bc_names = Bcube.BoundaryName[Bcube.static_boundary_name(name) for name in names]
     return Bcube.Mesh{Bcube.topodim(mesh), Bcube.spacedim(mesh)}(
         mesh.nodes,
         mesh.entities,
         merge(mesh.connectivities, (; f2bc)),
-        mesh.bc_names,
-        mesh.bc_nodes,
-        bc_faces,
+        bc_names,
+        Bcube.pack_boundary_groups(node_groups),
+        Bcube.pack_boundary_groups(faces),
         mesh.absoluteNodeIndices,
         mesh.absoluteCellIndices,
         mesh.metadata,
         mesh.backend,
     )
 end
+
+"""
+    CGNSFieldData
+
+Concrete `MeshData` variants produced from CGNS FlowSolution arrays.
+
+A `Union` alias (rather than an abstract `MeshData`) keeps the solution
+dictionaries concretely typed, so `get_values` stays statically resolved in the
+compiled reader (`--trim=safe`, plan §6 J4 step 2). Values are always
+`Vector{Float64}` because `get_floats` promotes `R4` data.
+"""
+const CGNSFieldData = Union{
+    Bcube.MeshData{Bcube.PointData, Vector{Float64}},
+    Bcube.MeshData{Bcube.CellData, Vector{Float64}},
+}
 
 """
     flow_solutions_to_bcube_data(fSols)
@@ -1443,29 +1860,44 @@ Vertex vectors become
 MeshPointData and CellCenter vectors become MeshCellData, retaining vector
 length, values and ordering. Assumes locations have already been validated;
 empty solutions remain empty dictionaries. No interpolation is performed.
+
+The two dictionaries are built with explicit value types (`CGNSFieldData`) so
+their types do not depend on the data; a comprehension would leave the value
+type to inference and produce an abstract `Dict` for an empty solution.
 """
 function flow_solutions_to_bcube_data(fSols)
-    return Dict(
-        fname => Dict(
-            varname =>
-                t.gridLocation == "Vertex" ? MeshPointData(array) : MeshCellData(array)
-            for (varname, array) in t.data
-        ) for (fname, t) in fSols
-    )
+    data = Dict{String, Dict{String, CGNSFieldData}}()
+    for (fname, solution) in fSols
+        variables = Dict{String, CGNSFieldData}()
+        for (varname, array) in solution.data
+            variables[varname] = if solution.gridLocation == "Vertex"
+                MeshPointData(array)
+            else
+                MeshCellData(array)
+            end
+        end
+        data[fname] = variables
+    end
+    return data
 end
 
 """
     compute_space_dim(topodim, coords, tol = 1e-15; verbose = true)
 
 Infer the retained leading Cartesian dimension from coordinate extents using
-Bcube's `_compute_space_dim`.
+the same rule as Bcube's `_compute_space_dim`.
 
 `coords` is a nonempty `(nvertices, naxes)` matrix
 with 1–3 consecutive X/Y/Z columns; absent Y/Z extents are zero. `tol` is
-relative to the largest axis extent and `verbose` is forwarded to Bcube.
-Return an integer at least `topodim`; this is axis-based detection, not an
-arbitrary-plane rotation. Bcube rejects a 1D mesh with varying Z but constant Y;
-degenerate extents are not validated here.
+relative to the largest axis extent. Return an integer at least `topodim`; this
+is axis-based detection, not an arbitrary-plane rotation. A 1D mesh with varying
+Z but constant Y is rejected; degenerate extents are not validated here.
+
+The cascade is duplicated instead of calling Bcube's helper, which prints its
+flatness warnings with `println(msg)`: that resolves to
+`print(stdout::IO, …)` on the abstractly typed `Base.stdout`, which
+`JuliaC --trim` rejects. `println(Core.stdout, msg)` prints the same text and
+keeps the call concrete.
 """
 function compute_space_dim(topodim, coords, tol = 1e-15; verbose = true)
     spacedim = size(coords, 2)
@@ -1485,7 +1917,59 @@ function compute_space_dim(topodim, coords, tol = 1e-15; verbose = true)
         lz = zmax - zmin
     end
 
-    return Bcube._compute_space_dim(topodim, lx, ly, lz, tol, verbose)
+    return _compute_space_dim(topodim, lx, ly, lz, tol, verbose)
+end
+
+"""
+    _compute_space_dim(topodim, lx, ly, lz, tol, verbose)
+
+Bcube's space-dimension cascade for the bounding-box extents `lx`, `ly`, `lz`.
+
+Only `(x)`, `(x, y)` and `(x, y, z)` are supported; a flat axis lowers the
+detected dimension and `verbose` reports it.
+"""
+function _compute_space_dim(topodim, lx, ly, lz, tol, verbose)
+    # Maximum dimension and default value for number of space dimensions
+    lmax = maximum((lx, ly, lz))
+
+    # If the topology is 3D, the space dim must be 3
+    topodim == 3 && return 3
+
+    if topodim == 2
+        if lz / lmax < tol
+            msg = "Warning : the mesh is flat on the z-axis. It is now considered 2D."
+            msg *= " (use `spacedim` argument of `read_mesh` if you want to keep 3D coordinates.)"
+            msg *= " Disable this warning with `verbose = false`"
+            verbose && println(Core.stdout, msg)
+            return 2
+        else
+            # otherwise, it is a surface in a 3D space, we keep 3 coordinates
+            return 3
+        end
+    end
+
+    if topodim == 1
+        if ly / lmax < tol && lz / lmax < tol
+            msg = "Warning : the mesh is flat on the y and z axis. It is now considered 1D."
+            msg *= " (use `spacedim` argument of `read_mesh` if you want to keep 2D or 3D coordinates.)"
+            msg *= " Disable this warning with `verbose = false`"
+            verbose && println(Core.stdout, msg)
+            return 1
+        elseif ly / lmax < tol && lz / lmax > tol
+            error(
+                "You have a flat y-axis but a non flat z-axis, this is not supported. Consider rotating your mesh.",
+            )
+        elseif ly / lmax > tol && lz / lmax < tol
+            msg = "Warning : the mesh is flat on the z-axis. It is now considered as a 1D mesh in a 2D space."
+            msg *= " (use `spacedim` argument of `read_mesh` if you want to keep 3D coordinates.)"
+            msg *= " Disable this warning with `verbose = false`"
+            verbose && println(Core.stdout, msg)
+            return 2
+        else
+            # otherwise, it is a line in a 3D space, we keep 3 coordinates
+            return 3
+        end
+    end
 end
 
 """
@@ -1499,11 +1983,11 @@ in stored order. Assumes valid CGNS size shape; `read_zone_type` validates the
 zone kind. The boundary-size value is metadata, not a count of decoded BC faces.
 """
 function get_zone_dims(zone)
-    dims = get_value(zone)
     if read_zone_type(zone) == "Structured"
+        dims = get_int_matrix(zone)
         return Int(prod(dims[:, 1])), Int(prod(dims[:, 2])), Int(prod(dims[:, 3]))
     end
-    return Int(dims[1]), Int(dims[2]), Int(dims[3])
+    return get_sizes3(zone)
 end
 
 """
@@ -1536,7 +2020,7 @@ requires the child to exist; it neither supplies the Vertex default nor validate
 supported locations. Use the BC/solution readers for those policies.
 """
 function read_grid_location_child(node)
-    get_value(get_child(node; label = CGNS.GridLocation_t, required = true))
+    value_as_string(get_child(node; label = CGNS.GridLocation_t, required = true))
 end
 
 """
@@ -1550,7 +2034,7 @@ zone kinds raise errors; no default zone type is inferred.
 function read_zone_type(node)
     zoneTypeNode = get_child(node; label = CGNS.ZoneType_t)
     isnothing(zoneTypeNode) && error("Zone '$(get_name(node))': missing ZoneType_t node")
-    zoneType = parse_to_string(get_value(zoneTypeNode))
+    zoneType = value_as_string(zoneTypeNode)
     zoneType in ("Structured", "Unstructured") ||
         error("Zone '$(get_name(node))': unsupported ZoneType '$zoneType'")
     return zoneType
@@ -1585,24 +2069,24 @@ DataArrays and does not convert units or enforce named solver quantities.
 function _recursive_parse(node, depth, max_depth)
     # If it's a DataArray, return the value (scalar if necessary)
     if get_label(node) == CGNS.DataArray_t
-        x = get_value(node)
-        return length(x) > 1 ? x : first(x)
-    end
-
-    if (get_label(node) == CGNS.Descriptor_t) ||
-       has_child(node; label = CGNS.DimensionalExponents_t)
-        return get_value(node)
-    end
-
-    if depth == max_depth
+        return value_length(node) > 1 ? value_plain(node) : value_first(node)
+    elseif (get_label(node) == CGNS.Descriptor_t) ||
+           has_child(node; label = CGNS.DimensionalExponents_t)
+        return value_plain(node)
+    elseif depth == max_depth
         @warn "Reached max depth when parsing ReferenceState, some entries might be missing"
-        return get_value(node)
+        return value_plain(node)
+    else
+        # A comprehension would build a `Dict{Any, Any}` (the recursive value is
+        # a wide union) and go through the dynamic `grow_to!`/`Pair` paths, which
+        # `JuliaC --trim` rejects; the explicit loop is concrete.
+        children = get_children(node)
+        data = Dict{String, Any}()
+        for child in children
+            data[get_name(child)] = _recursive_parse(child, depth + 1, max_depth)
+        end
+        return data
     end
-
-    Dict(
-        get_name(child) => _recursive_parse(child, depth + 1, max_depth) for
-        child in get_children(node)
-    )
 end
 
 """
@@ -1696,6 +2180,44 @@ function poly_assignment(template, faces, vertices, assignment)
 end
 
 """
+    sorted_unique_nodes(faces) -> Vector{Int}
+
+Sorted union of the node IDs of `faces` (each a node vector).
+
+`sort!(unique(vcat(faces...)))` splats a runtime-length vector and is inferred as
+a `Vector{Any}`, which makes the following sorting and matching dynamic.
+"""
+function sorted_unique_nodes(faces)
+    seen = Set{Int}()
+    for face in faces, node in face
+        push!(seen, node)
+    end
+    return sort!(collect(seen))
+end
+
+"""
+    _match_poly_shell(faces, vertices, ::Val{code}, context)
+
+Try to match a polyhedral shell to the linear cell designated by the CGNS
+`code` (TETRA_4, PYRA_5, PENTA_6 or HEXA_8).
+
+Return `(code, nodes)` or `nothing`.
+
+The code is a type parameter so that the entity — and therefore its face
+template — is known at compile time: a runtime `cgns_entity_to_bcube_entity`
+returns a `Union` of every supported entity and makes the sizing and the
+backtracking dynamic.
+"""
+function _match_poly_shell(faces, vertices, ::Val{code}, context) where {code}
+    entity = cgns_entity_to_bcube_entity(code)
+    nnodes(entity) == length(vertices) || return nothing
+    template = Bcube.faces2nodes(entity)
+    sort(collect(length.(template))) == sort(length.(faces)) || return nothing
+    result = poly_assignment(template, faces, vertices, Int[])
+    return isnothing(result) ? nothing : (code, result)
+end
+
+"""
     match_poly_cell(faces, context)
 
 Find a deterministic orientation-preserving node assignment to Bcube's linear
@@ -1706,15 +2228,16 @@ Backtracking prunes completed faces; all supplied faces must match cyclically.
 Reject shells which share counts but not the representable incidence topology.
 """
 function match_poly_cell(faces, context)
-    vertices = sort!(unique(vcat(faces...)))
-    for code in (10, 12, 14, 17)
-        entity = cgns_entity_to_bcube_entity(code)
-        nnodes(entity) == length(vertices) || continue
-        template = Bcube.faces2nodes(entity)
-        sort(collect(length.(template))) == sort(length.(faces)) || continue
-        result = poly_assignment(template, faces, vertices, Int[])
-        isnothing(result) || return code, result
-    end
+    vertices = sorted_unique_nodes(faces)
+    # One explicit attempt per shell: `Val` keeps each attempt's entity concrete.
+    result = _match_poly_shell(faces, vertices, Val(10), context)
+    isnothing(result) || return result
+    result = _match_poly_shell(faces, vertices, Val(12), context)
+    isnothing(result) || return result
+    result = _match_poly_shell(faces, vertices, Val(14), context)
+    isnothing(result) || return result
+    result = _match_poly_shell(faces, vertices, Val(17), context)
+    isnothing(result) || return result
     error("$context: unsupported polyhedron topology or inconsistent face orientation")
 end
 
@@ -1788,7 +2311,14 @@ function convert_poly_sections(elts, coords)
                 code, loop = match_poly_cell(loops, context)
                 size(coords, 2)==3 || error("$context: NFACE requires 3D coordinates")
                 points = [collect(coords[v, :]) for v in loop]
-                center = sum(points)/length(points)
+                # Accumulated in a loop: `sum(::Vector{Vector{Float64}})` reduces
+                # through a runtime `zero(::Type{Vector{Float64}})`, which
+                # `--trim=safe` rejects.
+                center = zeros(3)
+                for p in points
+                    center .+= p
+                end
+                center ./= length(points)
                 scale = maximum(sqrt(sum(abs2, p-center)) for p in points)
                 for f in loops
                     normal = validate_poly_face(f, coords, context)

@@ -17,7 +17,27 @@ import .CGNS:
     get_name,
     has_child,
     get_child_from_name_and_label,
+    get_child_from_labels,
     get_child_from_predicate
+
+# Typed value accessors (`accessors.jl`): the decode code reads node values only
+# through these, so that the payload stored as `Any` in the tree is narrowed to
+# a concrete type at every use (`--trim=safe`, plan §6 J4 step 2).
+import .CGNS:
+    get_floats,
+    get_float_matrix,
+    get_ints,
+    get_int_matrix,
+    get_string,
+    get_strings,
+    get_string_matrix,
+    get_sizes3,
+    value_as_int,
+    value_as_float,
+    value_as_string,
+    value_first,
+    value_length,
+    value_plain
 
 # Backend contract primitives and path helper, imported so the CGNS encoding
 # (which also needs Bcube names) can live in the main module and stay unqualified.

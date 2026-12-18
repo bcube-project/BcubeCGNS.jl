@@ -381,23 +381,25 @@ numeric and byte arrays decode to a `Vector`/`Array` of the matching Julia type
 order, like datasets). Scalar numerics come back as 1-element arrays because
 CGNS attributes are always written as length-1 arrays. This reproduces what the
 core expects from `HDF5.read(attributes(obj)[name])` in the HDF5 backend.
+
+The element type is selected by an explicit `(class, size)` branch instead of
+`julia_type(datatype)` followed by `Vector{T}`: with a runtime `T` the buffer
+allocation, the read and the reshape are all unresolved calls that
+`--trim=safe` rejects (plan §6 J4 step 3).
 """
 function read_attribute(object_id, name::AbstractString)
     attribute = StaticHDF5.API.h5a_open(object_id, name, StaticHDF5.API.H5P_DEFAULT)
     datatype = StaticHDF5.API.h5a_get_type(attribute)
     space = StaticHDF5.API.h5a_get_space(attribute)
     try
+        nbytes = StaticHDF5.API.h5t_get_size(datatype)
         if is_string_datatype(datatype)
-            nbytes = StaticHDF5.API.h5t_get_size(datatype)
             buffer = Vector{UInt8}(undef, nbytes)
             StaticHDF5.API.h5a_read(attribute, datatype, buffer)
             return unpad_string(buffer)
         end
-        T = julia_type(datatype)
         dims = reversed_dimensions(space)
-        buffer = Vector{T}(undef, prod(dims; init = 1))
-        StaticHDF5.API.h5a_read(attribute, datatype, buffer)
-        return reshape(buffer, dims...)
+        return read_numeric_attribute(attribute, datatype, dims, nbytes)
     finally
         StaticHDF5.API.h5s_close(space)
         StaticHDF5.API.h5t_close(datatype)
@@ -405,27 +407,141 @@ function read_attribute(object_id, name::AbstractString)
     end
 end
 
+"""
+    read_numeric_attribute(attribute, datatype, dims, nbytes)
+
+Read the values of a numeric/bitfield attribute into a shaped Julia array.
+
+One branch per stored element type: each allocates its own concrete buffer and
+reshapes it with `shape_buffer`.
+"""
+function read_numeric_attribute(attribute, datatype, dims, nbytes)
+    class = StaticHDF5.API.h5t_get_class(datatype)
+    if class == StaticHDF5.API.H5T_FLOAT
+        nbytes == 4 && return read_attribute_elements(attribute, datatype, dims, Float32)
+        nbytes == 8 && return read_attribute_elements(attribute, datatype, dims, Float64)
+        error("StaticHDF5 backend: unsupported floating-point size $(nbytes) bytes")
+    elseif class == StaticHDF5.API.H5T_INTEGER
+        signed = StaticHDF5.API.h5t_get_sign(datatype) == StaticHDF5.API.H5T_SGN_2
+        return signed ? read_signed_attribute(attribute, datatype, dims, nbytes) :
+               read_unsigned_attribute(attribute, datatype, dims, nbytes)
+    elseif class == StaticHDF5.API.H5T_BITFIELD
+        if StaticHDF5.API.h5t_get_precision(datatype) == 1
+            return read_attribute_elements(attribute, datatype, dims, Bool)
+        end
+        return read_unsigned_attribute(attribute, datatype, dims, nbytes)
+    end
+    error(
+        "StaticHDF5 backend: unsupported HDF5 datatype class $(class) " *
+        "(only strings, integers, floats and bitfields are handled).",
+    )
+end
+
+function read_signed_attribute(attribute, datatype, dims, nbytes)
+    if nbytes == 1
+        return read_attribute_elements(attribute, datatype, dims, Int8)
+    elseif nbytes == 2
+        return read_attribute_elements(attribute, datatype, dims, Int16)
+    elseif nbytes == 4
+        return read_attribute_elements(attribute, datatype, dims, Int32)
+    elseif nbytes == 8
+        return read_attribute_elements(attribute, datatype, dims, Int64)
+    end
+    error("StaticHDF5 backend: unsupported integer size $(nbytes) bytes")
+end
+
+function read_unsigned_attribute(attribute, datatype, dims, nbytes)
+    if nbytes == 1
+        return read_attribute_elements(attribute, datatype, dims, UInt8)
+    elseif nbytes == 2
+        return read_attribute_elements(attribute, datatype, dims, UInt16)
+    elseif nbytes == 4
+        return read_attribute_elements(attribute, datatype, dims, UInt32)
+    elseif nbytes == 8
+        return read_attribute_elements(attribute, datatype, dims, UInt64)
+    end
+    error("StaticHDF5 backend: unsupported integer size $(nbytes) bytes")
+end
+
+"""
+    read_attribute_elements(attribute, datatype, dims, ::Type{T}) -> Array{T}
+
+Read the whole attribute into a buffer of concrete element type `T`.
+"""
+function read_attribute_elements(attribute, datatype, dims, ::Type{T}) where {T}
+    nelements = element_count(dims)
+    buffer = Vector{T}(undef, nelements)
+    if nelements > 0
+        StaticHDF5.API.h5a_read(attribute, datatype, buffer)
+    end
+    return shape_buffer(buffer, dims)
+end
+
 #####
 ##### Dataspace helpers (Julia column-major <-> HDF5 C-order)
 #####
 
 """
-    reversed_dimensions(space) -> Tuple
+    reversed_dimensions(space) -> Vector{Int}
 
 Return the dimensions of the dataspace `space` in Julia order.
 
 HDF5 reports dimensions in C order (last one varies fastest); Julia arrays are
-column-major, so the tuple is reversed. A scalar dataspace yields `(1,)` (one
-element) and a null dataspace yields `()`.
+column-major, so the vector is reversed. A scalar dataspace yields `[1]` (one
+element) and a null dataspace yields `Int[]`.
+
+A `Vector{Int}` (not a tuple) is returned on purpose: a tuple built from a
+runtime-length vector has type `NTuple{N, Int} where N`, and splatting it into
+`reshape` is an unresolved call under `--trim=safe` (plan §6 J4 step 3).
+`element_count`/`shape_buffer` then work on this vector.
 """
 function reversed_dimensions(space)
     kind = StaticHDF5.API.h5s_get_simple_extent_type(space)
-    kind == StaticHDF5.API.H5S_SCALAR && return (1,)
-    kind == StaticHDF5.API.H5S_NULL && return ()
-    rank = StaticHDF5.API.h5s_get_simple_extent_ndims(space)
-    dims = Vector{UInt64}(undef, Int(rank))
+    kind == StaticHDF5.API.H5S_SCALAR && return Int[1]
+    kind == StaticHDF5.API.H5S_NULL && return Int[]
+    rank = Int(StaticHDF5.API.h5s_get_simple_extent_ndims(space))
+    dims = Vector{UInt64}(undef, rank)
     StaticHDF5.API.h5s_get_simple_extent_dims(space, dims, C_NULL)
-    return Tuple(reverse(dims))
+    out = Vector{Int}(undef, rank)
+    for i in 1:rank
+        out[i] = Int(dims[rank - i + 1])
+    end
+    return out
+end
+
+"""
+    element_count(dims::Vector{Int}) -> Int
+
+Number of elements of a dataspace of dimensions `dims`.
+"""
+function element_count(dims::Vector{Int})
+    n = 1
+    for d in dims
+        n *= d
+    end
+    return n
+end
+
+"""
+    shape_buffer(buffer::Vector{T}, dims::Vector{Int}) -> Array{T}
+
+Give `buffer` the shape `dims` (Julia order), for ranks 0 to 3.
+
+The rank is dispatched explicitly so each `reshape` call has literal integer
+arguments; `reshape(buffer, dims...)` would be an unresolved call.
+"""
+function shape_buffer(buffer::Vector{T}, dims::Vector{Int}) where {T}
+    n = length(dims)
+    if n == 0
+        return buffer
+    elseif n == 1
+        return reshape(buffer, dims[1])
+    elseif n == 2
+        return reshape(buffer, dims[1], dims[2])
+    elseif n == 3
+        return reshape(buffer, dims[1], dims[2], dims[3])
+    end
+    error("StaticHDF5 backend: dataspaces of rank $(n) are not handled")
 end
 
 """
@@ -492,40 +608,105 @@ end
 
 Read the whole dataset `dataset_id` and return it as a Julia array.
 
-The element type comes from `julia_type` (strings decode to `String`, byte data
-to `UInt8`, numbers to their native type) and the shape from
-`reversed_dimensions`, so the result has the same `Array` shape the HDF5 backend
-returns for the same file. A scalar dataset yields a 1-element array and an
-empty array is returned as a `Vector{T}(undef, 0)` rather than an error.
+The element type is selected by an explicit `(class, size)` branch (strings
+decode to `String`, bytes to `UInt8`, numbers to their native type) and the shape
+comes from `reversed_dimensions`, so the result has the same `Array` shape the
+HDF5 backend returns for the same file. A scalar dataset yields a 1-element
+array and an empty array is returned as a `Vector{T}(undef, 0)` rather than an
+error.
+
+As in `read_attribute`, a runtime element type would make the allocation, the
+read and the reshape unresolved under `--trim=safe` (plan §6 J4 step 3).
 """
 function read_dataset(dataset_id)
     datatype = StaticHDF5.API.h5d_get_type(dataset_id)
     space = StaticHDF5.API.h5d_get_space(dataset_id)
     try
-        T = julia_type(datatype)
         dims = reversed_dimensions(space)
-
-        if T === String
+        if is_string_datatype(datatype)
             return read_string_dataset(dataset_id, datatype, dims)
         end
-
-        nelements = isempty(dims) ? 0 : prod(dims)
-        buffer = Vector{T}(undef, nelements)
-        if nelements > 0
-            StaticHDF5.API.h5d_read(
-                dataset_id,
-                datatype,
-                StaticHDF5.API.H5S_ALL,
-                StaticHDF5.API.H5S_ALL,
-                StaticHDF5.API.H5P_DEFAULT,
-                buffer,
-            )
-        end
-        return reshape(buffer, dims...)
+        nbytes = StaticHDF5.API.h5t_get_size(datatype)
+        return read_numeric_dataset(dataset_id, datatype, dims, nbytes)
     finally
         StaticHDF5.API.h5s_close(space)
         StaticHDF5.API.h5t_close(datatype)
     end
+end
+
+"""
+    read_numeric_dataset(dataset_id, datatype, dims, nbytes)
+
+Read a numeric/bitfield dataset into a shaped Julia array, one branch per
+stored element type.
+"""
+function read_numeric_dataset(dataset_id, datatype, dims, nbytes)
+    class = StaticHDF5.API.h5t_get_class(datatype)
+    if class == StaticHDF5.API.H5T_FLOAT
+        nbytes == 4 && return read_dataset_elements(dataset_id, datatype, dims, Float32)
+        nbytes == 8 && return read_dataset_elements(dataset_id, datatype, dims, Float64)
+        error("StaticHDF5 backend: unsupported floating-point size $(nbytes) bytes")
+    elseif class == StaticHDF5.API.H5T_INTEGER
+        signed = StaticHDF5.API.h5t_get_sign(datatype) == StaticHDF5.API.H5T_SGN_2
+        return signed ? read_signed_dataset(dataset_id, datatype, dims, nbytes) :
+               read_unsigned_dataset(dataset_id, datatype, dims, nbytes)
+    elseif class == StaticHDF5.API.H5T_BITFIELD
+        if StaticHDF5.API.h5t_get_precision(datatype) == 1
+            return read_dataset_elements(dataset_id, datatype, dims, Bool)
+        end
+        return read_unsigned_dataset(dataset_id, datatype, dims, nbytes)
+    end
+    error(
+        "StaticHDF5 backend: unsupported HDF5 datatype class $(class) " *
+        "(only strings, integers, floats and bitfields are handled).",
+    )
+end
+
+function read_signed_dataset(dataset_id, datatype, dims, nbytes)
+    if nbytes == 1
+        return read_dataset_elements(dataset_id, datatype, dims, Int8)
+    elseif nbytes == 2
+        return read_dataset_elements(dataset_id, datatype, dims, Int16)
+    elseif nbytes == 4
+        return read_dataset_elements(dataset_id, datatype, dims, Int32)
+    elseif nbytes == 8
+        return read_dataset_elements(dataset_id, datatype, dims, Int64)
+    end
+    error("StaticHDF5 backend: unsupported integer size $(nbytes) bytes")
+end
+
+function read_unsigned_dataset(dataset_id, datatype, dims, nbytes)
+    if nbytes == 1
+        return read_dataset_elements(dataset_id, datatype, dims, UInt8)
+    elseif nbytes == 2
+        return read_dataset_elements(dataset_id, datatype, dims, UInt16)
+    elseif nbytes == 4
+        return read_dataset_elements(dataset_id, datatype, dims, UInt32)
+    elseif nbytes == 8
+        return read_dataset_elements(dataset_id, datatype, dims, UInt64)
+    end
+    error("StaticHDF5 backend: unsupported integer size $(nbytes) bytes")
+end
+
+"""
+    read_dataset_elements(dataset_id, datatype, dims, ::Type{T}) -> Array{T}
+
+Read the whole dataset into a buffer of concrete element type `T`.
+"""
+function read_dataset_elements(dataset_id, datatype, dims, ::Type{T}) where {T}
+    nelements = element_count(dims)
+    buffer = Vector{T}(undef, nelements)
+    if nelements > 0
+        StaticHDF5.API.h5d_read(
+            dataset_id,
+            datatype,
+            StaticHDF5.API.H5S_ALL,
+            StaticHDF5.API.H5S_ALL,
+            StaticHDF5.API.H5P_DEFAULT,
+            buffer,
+        )
+    end
+    return shape_buffer(buffer, dims)
 end
 
 """
@@ -538,7 +719,7 @@ are read as raw bytes and decoded like HDF5.jl does (`unpad`). Byte buffers are
 laid out element-contiguously in HDF5 order and reshaped to `dims`.
 """
 function read_string_dataset(dataset_id, datatype, dims)
-    nelements = isempty(dims) ? 1 : prod(dims)
+    nelements = isempty(dims) ? 1 : element_count(dims)
     if StaticHDF5.API.h5t_is_variable_str(datatype)
         pointers = Vector{Ptr{Cchar}}(undef, nelements)
         fill!(pointers, C_NULL)
@@ -562,7 +743,7 @@ function read_string_dataset(dataset_id, datatype, dims)
         finally
             StaticHDF5.API.h5s_close(space)
         end
-        return reshape(values, dims...)
+        return shape_buffer(values, dims)
     end
 
     nbytes = StaticHDF5.API.h5t_get_size(datatype)
@@ -578,7 +759,7 @@ function read_string_dataset(dataset_id, datatype, dims)
     values = String[
         unpad_string(@view buffer[((i - 1) * nbytes + 1):(i * nbytes)]) for i in 1:nelements
     ]
-    return reshape(values, dims...)
+    return shape_buffer(values, dims)
 end
 
 #####
@@ -698,21 +879,29 @@ end
 # `H5_INDEX_CRT_ORDER` returns links in creation order, which CGNS decoding
 # depends on (`track_order = true` in the HDF5 backend). Groups in a file
 # written without the GCPL fall back to name order, as in HDF5.jl.
+#
+# Names are collected by index (`H5Gget_info` + `H5Lget_name_by_idx`) instead of
+# `StaticHDF5.API.h5l_iterate(f, ...)`: that helper passes the Julia callback
+# through an `op_data::Any` C trampoline, whose call is a dynamic dispatch that
+# `--trim=safe` rejects (plan §6 J4 step 3, `docs/statichdf5-proposals.md`).
 function CGNS.list_cgns_members(::StaticHDF5IoHandler, handle, path::AbstractString)
     object = open_path(StaticHDF5.get_hid(handle), path)
     members = String[]
     try
-        # The trailing `0` is the starting index: the helper's default `idx` is
-        # the enum `H5_ITER_INC`, which cannot be converted to a `Ref{hsize_t}`
-        # (a harmless bug in `StaticHDF5.API.h5l_iterate`).
-        StaticHDF5.API.h5l_iterate(
-            object,
-            StaticHDF5.API.H5_INDEX_CRT_ORDER,
-            StaticHDF5.API.H5_ITER_INC,
-            0,
-        ) do _, name, _
-            push!(members, unsafe_string(name))
-            return StaticHDF5.API.herr_t(0)
+        info = StaticHDF5.API.h5g_get_info(object)
+        nlinks = Int(info.nlinks)
+        for index in 0:(nlinks - 1)
+            push!(
+                members,
+                StaticHDF5.API.h5l_get_name_by_idx(
+                    object,
+                    ".",
+                    StaticHDF5.API.H5_INDEX_CRT_ORDER,
+                    StaticHDF5.API.H5_ITER_INC,
+                    index,
+                    StaticHDF5.API.H5P_DEFAULT,
+                ),
+            )
         end
     finally
         close_object(object)

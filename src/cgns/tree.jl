@@ -7,31 +7,6 @@ abstract type AbstractCGNSType end
 
 abstract type AbstractCGNSNode <: AbstractCGNSType end
 
-"""
-    CGNSNode{L, V, C} <: AbstractCGNSNode
-
-Store a named CGNS node with its label, value and children.
-
-`L` is a CGNSLabel, `V` is the stored value type and `C` is the child-container
-type.
-"""
-struct CGNSNode{L, V, C} <: AbstractCGNSNode
-    name::String
-    value::V
-    children::C
-end
-
-get_name(node::CGNSNode) = node.name
-get_label(::CGNSNode{L}) where {L} = L
-get_label_as_string(::CGNSNode{L}) where {L} = string(nameof(L))
-get_children(node::CGNSNode) = node.children
-get_value(node::CGNSNode) = node.value
-
-function CGNSNode(name::String, value, children, label::String)
-    _label = STRING_TO_CGNS_LABEL[label]
-    return CGNSNode{_label, typeof(value), typeof(children)}(name, value, children)
-end
-
 # Note : I'm not sure the @enum is the good solution. Maybe an `AbstractCGNSLabel` and several `struct`
 # would be better?
 @enum CGNSLabel begin
@@ -204,3 +179,55 @@ const STRING_TO_CGNS_LABEL = Dict(
     "ZoneSubRegion_t" => ZoneSubRegion_t,
     "ZoneType_t" => ZoneType_t,
 )
+
+"""
+    CGNSNode <: AbstractCGNSNode
+
+Store a named CGNS node with its label, value and children.
+
+The node type is deliberately **not** parameterized by its label, value or child
+container, so that every node of a decoded tree has the same concrete type
+`CGNSNode` and `get_children(node)` returns a `Vector{CGNSNode}` of concrete
+elements. This is what makes every tree walk statically typed: with the label as
+a type parameter (`CGNSNode{L, V, C}`) the children container is an abstract
+`Vector{CGNSNode}`, every access is a dynamic dispatch, and `--trim=safe`
+refuses the whole decoder (plan §11.6 cause 2, §6 J4 step 2).
+
+The price is that the label and the value are runtime properties:
+
+- `label` is a `CGNSLabel` field (`get_label`), compared at runtime by the
+  child lookups instead of selected by dispatch;
+- `value` stays `Any` so that a backend can store whatever it decodes, and the
+  readers narrow it with the typed accessors of `accessors.jl`
+  (`get_floats`, `get_ints`, `get_string`, ...). Typed accessors keep the
+  values concrete at every use site without constraining what the tree accepts.
+"""
+struct CGNSNode <: AbstractCGNSNode
+    name::String
+    value::Any
+    children::Vector{CGNSNode}
+    label::CGNSLabel
+end
+
+get_name(node::CGNSNode) = node.name
+get_label(node::CGNSNode) = node.label
+get_label_as_string(node::CGNSNode) = string(node.label)
+get_children(node::CGNSNode) = node.children
+get_value(node::CGNSNode) = node.value
+
+"""
+    CGNSNode(name, value, children, label)
+
+Build a node from a label name (`"DataArray_t"`, `"Zone_t"`, ...) or a
+`CGNSLabel`, and from any iterable of children (converted to a
+`Vector{CGNSNode}`). An unknown label name raises a `KeyError`, as before.
+"""
+function CGNSNode(
+    name::AbstractString,
+    value,
+    children,
+    label::Union{AbstractString, CGNSLabel},
+)
+    _label = label isa CGNSLabel ? label : STRING_TO_CGNS_LABEL[String(label)]
+    return CGNSNode(String(name), value, convert(Vector{CGNSNode}, children), _label)
+end
