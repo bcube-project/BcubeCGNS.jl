@@ -45,10 +45,7 @@ jobs:
             exit 1
           fi
 
-  # Main suite, one job per backend extension (plan decision #11). The matrix
-  # entry `backend` is just the extension suffix, so a new backend only needs a
-  # new entry here. Right now `test/Project.toml` lists HDF5 only, hence a
-  # single entry.
+  # Main HDF5.jl suite. The other backends have dedicated test projects.
   #
   # NOTE: job `name` keeps the historical "Julia <version> - <os> - <arch>"
   # form so branch protection rules and the Codecov upload are unaffected.
@@ -121,21 +118,10 @@ jobs:
       - uses: julia-actions/cache@v2
       - name: Create the JLD2 test environment
         run: |
-          julia --startup-file=no -e '
-            using Pkg
-            Pkg.activate("test/jld2")
-            Pkg.develop(path=".")
-            Pkg.add("JLD2")
-            Pkg.add("Test")'
+          julia --startup-file=no --project=test/jld2 -e 'using Pkg; Pkg.instantiate()'
       - name: Run the JLD2 smoke tests
         run: |
-          # `--project=test/jld2` would ignore its own manifest (the project
-          # declares no Julia version/`[deps]` constraints to resolve), so
-          # activate the environment and include the test file explicitly.
-          julia --startup-file=no -e '
-            using Pkg
-            Pkg.activate("test/jld2"; io = devnull)
-            include("test/jld2/runtests.jl")'
+          julia --startup-file=no --project=test/jld2 test/jld2/runtests.jl
 
   # StaticHDF5 backend (BcubeCGNSStaticHDF5Ext). It drives `libhdf5` through its
   # own `ccall` bindings, and `HDF5.jl` cannot be loaded in the same process
@@ -169,7 +155,7 @@ jobs:
         run: |
           julia --startup-file=no --project=test/static_hdf5 test/static_hdf5/runtests.jl
 
-  # JuliaC build (plan J4 read cases, J5 write case, §9.1). Compiles a few case
+  # JuliaC build. Compiles representative read, write, append and Eclipps case
   # scripts with `--trim=safe`, runs each binary and compares its output to the
   # same script run by Julia. The write case also has its produced CGNS file
   # decoded by a third process and compared tree by tree (`compare_write.jl`).
@@ -185,6 +171,7 @@ jobs:
         os:
           - ubuntu-latest
     env:
+      JULIA_NUM_THREADS: '1'
       JULIA_NUM_PRECOMPILE_TASKS: '1'
     steps:
       - uses: actions/checkout@v7

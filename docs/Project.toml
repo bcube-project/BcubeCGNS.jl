@@ -1,0 +1,13 @@
+[deps]
+Bcube = "cf06320b-b7f3-4748-8003-81a6b6979792"
+BcubeCGNS = "a9bead8e-c4b5-4f51-8a4e-84805ae90250"
+Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+HDF5 = "f67ccb44-e63f-5c2f-98bd-6dc0ccc4ba2f"
+
+[sources]
+Bcube = {rev = "d452b4eb517b7879771919e797b029e7e1a7084e", url = "https://github.com/bcube-project/Bcube.jl"}
+BcubeCGNS = {path = ".."}
+
+[compat]
+Documenter = "1"
+HDF5 = "0.17"

@@ -13,12 +13,11 @@ StaticHDF5 = "391cb0f8-ad7e-4019-b821-cbf923e2cb8f"
 XML2_jll = "02c8fc9c-b97f-50b9-bbe4-9be30ff0a78a"
 
 [sources]
-# Same pins as the package and `test/static_hdf5/` (J3, plan §6): the binary
-# must compile against the exact Bcube branch the core is adapted to, and a
-# path-developed BcubeCGNS guarantees the case scripts use this checkout.
+# Match the Bcube revision in the package and StaticHDF5 test projects.
+# The path dependency makes the compiled cases use this BcubeCGNS checkout.
 BcubeCGNS = {path = "../.."}
 StaticHDF5 = {rev = "main", url = "https://github.com/gbaraldi/StaticHDF5.jl"}
-Bcube = {rev = "dev/juliac-trimming-mesh", url = "https://github.com/bcube-project/Bcube.jl"}
+Bcube = {rev = "d452b4eb517b7879771919e797b029e7e1a7084e", url = "https://github.com/bcube-project/Bcube.jl"}
 
 [compat]
 Libiconv_jll = "< 1.18.1"

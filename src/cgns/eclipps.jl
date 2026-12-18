@@ -39,9 +39,8 @@ errors. General face-centered FlowSolutions and multizone assembly are outside
 this API.
 
 `geometric_order = Val(O)` declares the order of the extracted surface cells and
-specializes the patch decoder, exactly like `Bcube.read_file`; it is what makes
-the extraction compilable (JuliaC, plan §6 J6). The default detects the order
-from the selected cells.
+is required when compiling the extraction with JuliaC. The default detects the
+order from the selected cells.
 """
 function extract_surf_from_eclipps(
     filepath::String,
@@ -103,13 +102,9 @@ end
 
 Extract one named BC from a zone whose topological dimension is exactly `D`.
 
-Compiled entry point (plan §6 J6), the Eclipps counterpart of `read_file_dim`:
-`D` is a type parameter, so the patch mesh, the structured index tuples and the
-dataset selections are decoded for a single dimension, and `D` is *checked*
-against the file instead of selecting a branch at run time.
-
-`kwargs` (`verbose`, `timestep`, `geometric_order`) are forwarded to
-`extract_eclipps_tree_dim`.
+Use this entry point when compiling with JuliaC. The keywords `verbose`,
+`timestep` and `geometric_order` have the same meaning as in
+`extract_surf_from_eclipps`.
 """
 function extract_surf_from_eclipps_dim(
     handler,

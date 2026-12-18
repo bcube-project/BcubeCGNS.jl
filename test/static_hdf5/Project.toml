@@ -8,4 +8,4 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 [sources]
 BcubeCGNS = {path = "../.."}
 StaticHDF5 = {rev = "main", url = "https://github.com/gbaraldi/StaticHDF5.jl"}
-Bcube = {rev = "dev/juliac-trimming-mesh", url = "https://github.com/bcube-project/Bcube.jl"}
+Bcube = {rev = "d452b4eb517b7879771919e797b029e7e1a7084e", url = "https://github.com/bcube-project/Bcube.jl"}

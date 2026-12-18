@@ -319,13 +319,13 @@ commit sans autorisation.
 | --- | --- | --- |
 | J0 (socle cœur/backend) | **Terminé, validé** | 447/447 assertions, checksums VTK inchangés (Julia 1.13.4, Bcube 0.5.0 registry). Voir §6.0. |
 | J1 (HDF5Ext + JLD2Ext) | **Terminé, validé** | 447/447 assertions (Julia 1.13.4, Bcube 0.5.0 registry), checksums VTK inchangés ; CI par backend (`core`, `test` = HDF5Ext, `jld2`) ; docstrings complètes ; smoke test JLD2 (`test/jld2/`) à 3 pass + 1 broken marqué. Bcube reste sur 0.5.0 registry jusqu'à la bascule de J3. |
-| J2 (StaticHDF5Ext) | **Terminé, validé** | Commit `9994c7e` « Add a StaticHDF5 backend » : extension, suite `test/static_hdf5/` (arbre de référence de 13 fixtures), job CI `static_hdf5`, `docs/statichdf5-proposals.md`. Validation annoncée au commit : 447/447 (HDF5, checksums VTK inchangés) et 50/50 (suite StaticHDF5 avec HDF5.jl disponible). |
+| J2 (StaticHDF5Ext) | **Terminé, validé** | Commit `9994c7e` « Add a StaticHDF5 backend » : extension, suite `test/static_hdf5/` (arbre de référence de 13 fixtures), job CI `static_hdf5`. Validation annoncée au commit : 447/447 (HDF5, checksums VTK inchangés) et 50/50 (suite StaticHDF5 avec HDF5.jl disponible). |
 | J3 (bascule Bcube) | **Terminé, validé** | Bcube `dev/juliac-trimming-mesh` épinglé dans `[sources]` ; cœur et tests adaptés aux accesseurs par nom (`boundary_names`/`boundary_nodes`/`boundary_faces`, plus de `Symbol`), constructeur `Mesh` non déprécié, ordre des BC = ordre Bcube (trié). 447/447 (HDF5, checksums VTK inchangés) ; StaticHDF5 41/41 (9 contrôles croisés sautés hors ligne) ; JLD2 3 + 1 broken (inchangé). |
 | J4 (compilé lecture) | **Terminé, validé — commité et poussé ; étape 6 traitée (option a)** | Commits `7fd4bf8` (harnais `test/juliac/`, lecteur inférable, contrat des extensions) et `f9ac303` (ordre géométrique des cellules, §11.12). Re-mesuré à HEAD le 18/12/2026 sur la branche Bcube courante (v0.5.0, `f2n_from_c2n` simplifié `3d468a4`) : `--trim=safe` **0 erreur** et sorties identiques — `two_quads` 21 lignes, `mixed_quads_tris` 22, `structured_2d` 26 ; `Pkg.test()` **452/452** (447 + 5 tests d'ordre géométrique), checksums VTK inchangés ; `test/static_hdf5` 41/41 (9 contrôles croisés HDF5.jl sautés hors ligne) ; `test/jld2` 3 + 1 broken. Diagnostic §11.6-§11.8, correctif amont §11.9, correctifs lecteur §11.10, conformité §11.11 et mesure §11.13. **Étape 6 traitée (option a)** : `check_conforming_faces` refuse une face revendiquée par plus de deux cellules (§11.14) ; les bords partiellement tagués restent acceptés. **Attention** : les deux commits sont déjà sur `origin` (contra §0) et le message `wip` reste à réécrire. |
 | J5 (compilé écriture) | **Terminé, validé — commité et poussé (`0542031`)** | Cas `test/juliac/write_rectangle.jl` : `write_file` compilé, 32 → **0** erreur `--trim=safe` après refonte du writer (§11.15). Le binaire écrit son CGNS, le relit et le dump ; `test/juliac/compare_write.jl` décode ensuite les deux fichiers (Julia et binaire) dans un troisième processus et compare les arbres nœud par nœud (152 lignes identiques). Re-mesuré au 18/12/2026 après J6 : cas d'écriture à 28 lignes de dump identiques. `Pkg.test()` 456/456, `test/static_hdf5` 41/41, `test/jld2` 3 + 1 broken, les trois cas de lecture à 21/22/26 lignes. |
 | J6 (Eclipps compilé) | **Terminé, validé — commité et poussé (`b7930ce`)** | Cas JuliaC `extract_eclipps` : `extract_surf_from_eclipps` compilé, **0** erreur `--trim=safe` après spécialisation `Val(D)` de l'extraction (§11.16). Le binaire imprime exactement les lignes de Julia sur les quatre fixtures Eclipps (25 018 / 11 308 / 2 110 / 3 003 lignes). `Pkg.test()` 456/456. Limite : fixtures 3D uniquement, le patch 1D n'est pas couvert par le binaire. |
-| J7 (`collection_append` StaticHDF5) | **Terminé, validé côté Julia ; JuliaC bloqué par un régressif Bcube** | Mode `r+` du backend StaticHDF5 (`open_file(READ_WRITE)`), ajout d'itérations, testset « collection append » + contrôle croisé HDF5.jl de l'ajout, cas `test/juliac/append_rectangle.jl`. Correctifs `--trim=safe` du chemin d'ajout 78 → **0** (§11.17). `Pkg.test()` 456/456, `test/static_hdf5` **79/79** (contrôles croisés désormais exécutés), `test/jld2` 3 + 1 broken. **Réserve** : la tête courante de `dev/juliac-trimming-mesh` casse `_var_on_vertices!` (`get_nodes` + `unaliascopy`), donc le cas J5 inchangé échoue à HEAD avec 84 erreurs ; les mesures JuliaC ont été faites avec une copie locale de Bcube portant le correctif d'une ligne. |
-| J8 (doc, CI, nettoyage) | À faire | — |
+| J7 (`collection_append` StaticHDF5) | **Terminé, validé** | Mode `:rw`, ajout d'itérations, tests croisés HDF5.jl et cas JuliaC `append_rectangle`. Sur Linux avec Bcube `d452b4e`, les cas J5 et J7 passent en `--trim=safe` et leurs fichiers correspondent aux références Julia. Voir §11.17. |
+| J8 (doc, CI, nettoyage) | Documentation et CI prêtes localement | Site Documenter avec manuel, référence API et exemple CGNS vérifié lors de la construction. CI Linux et référence Bcube alignée sur `d452b4e`. Validation Linux à un thread : HDF5 456/456, StaticHDF5 79/79 et JLD2 3 succès + 1 broken attendu. Le commit BcubeCGNS et la suppression du plan restent en attente. |
 
 ### J0 — Socle : découpage cœur / backend (préalable à tout jalon) — TERMINÉ
 
@@ -424,7 +424,7 @@ cycle JuliaC.
 - `test/static_hdf5/` : environnement séparé (jamais `HDF5.jl` dans le même
   processus), arbre de référence de 13 fixtures (`reference_trees.sha1`),
   aller-retour d'écriture et test croisé HDF5.jl en sous-processus.
-- Job CI `static_hdf5` (Linux) et `docs/statichdf5-proposals.md`.
+- Job CI `static_hdf5` (Linux).
 - Validation annoncée au commit : 447/447 (suite HDF5, checksums VTK inchangés)
   et 50/50 (suite StaticHDF5 avec HDF5.jl disponible).
 
@@ -439,7 +439,7 @@ cycle JuliaC.
   décodés avec HDF5.jl ; écriture puis relecture par HDF5.jl.
 - Validation : jeu de tests dédié exécuté dans **un processus séparé**
   (jamais HDF5.jl dans le même processus).
-- Livrable annexe : `docs/statichdf5-proposals.md` (propositions à gbaraldi).
+- Livrable annexe : propositions à gbaraldi, conservées séparément.
 
 ### J3 — Bascule Bcube `dev/juliac-trimming-mesh` et inventaire des régressions
 
@@ -727,12 +727,10 @@ Réalisé (18/12/2026) : le backend StaticHDF5 accepte `:rw`, l'ajout d'itérati
 est couvert par `test/static_hdf5` (79/79, contrôles croisés HDF5.jl exécutés) et
 le cas JuliaC `append_rectangle` passe à **0** erreur `--trim=safe`, avec un
 fichier identique à celui de Julia. Détail des correctifs en §11.17.
-**Blocage amont indépendant du dépôt** : la tête courante de
-`dev/juliac-trimming-mesh` rend `Bcube._var_on_vertices!` non compilable
-(`get_nodes(mesh, ::SubArray)` → `unaliascopy`), ce qui casse aussi le cas J5
-inchangé (84 erreurs à HEAD `cccce52`). Les mesures JuliaC ont été faites avec
-une copie locale de Bcube portant le correctif d'une ligne ; à rejouer tel quel
-quand la branche Bcube sera corrigée (§11.17).
+Le correctif amont Bcube `d452b4e` utilise `foreach_element(CellDomain(mesh))`
+pour l'interpolation aux sommets et aux centres. Avec ce commit, les cas
+`write_rectangle` et `append_rectangle` passent en `--trim=safe` sur Linux
+(§11.17).
 
 État de départ :
 
@@ -755,8 +753,8 @@ quand la branche Bcube sera corrigée (§11.17).
 
 - [x] `ext/BcubeCGNSStaticHDF5Ext/static_hdf5_ext.jl` : `mode = :rw` ouvre par
       `StaticHDF5.open_file(String(path), StaticHDF5.READ_WRITE)`, tout autre
-      mode lève une erreur explicite ; en-tête du fichier mis à jour. Rien à
-      ajouter dans `docs/statichdf5-proposals.md` : `READ_WRITE` existe en amont.
+      mode lève une erreur explicite ; en-tête du fichier mis à jour.
+      `READ_WRITE` existe déjà en amont.
 - [x] Contrat en mise à jour vérifié sans nouvelle signature :
       `list_cgns_members` en `H5_INDEX_CRT_ORDER` sur un fichier rouvert,
       `read_cgns_attribute` après réouverture, `delete_cgns_dataset` puis
@@ -803,10 +801,11 @@ Points d'attention :
 
 ### J8 — Documentation, CI et nettoyage
 
-- `docs/reader-coverage.md`, `docs/juliac.md`, `test/assets/README.md`,
-  `docs/statichdf5-proposals.md`.
-- CI : jobs séparés HDF5 (toutes plateformes), JLD2, StaticHDF5 (Linux),
-  JuliaC (Linux).
+- Site Documenter dans `docs/`. Le manuel reprend la couverture du lecteur,
+  les conventions Eclipps et le guide JuliaC. La référence API reprend les
+  docstrings du code. La provenance des fixtures figure dans
+  `test/assets/README.md`.
+- CI Linux avec des jobs séparés pour HDF5, JLD2, StaticHDF5 et JuliaC.
 - Suppression des fichiers de plan à la toute fin (sur autorisation).
 
 ## 7. Risques et atténuations
@@ -901,9 +900,7 @@ Options écartées :
 
 ## 10. Propositions futures à soumettre à StaticHDF5.jl
 
-Liste à compléter au fil des jalons, remise à gbaraldi en fin de chantier. Le
-détail vérifié (révision installée, impact, contournements) est dans
-[`docs/statichdf5-proposals.md`](statichdf5-proposals.md).
+Les notes détaillées sur StaticHDF5 sont conservées séparément.
 
 - Accès aux attributs : `create_attribute`, `read_attribute`, `has_attribute`,
   `delete_attribute` (chaîne fixe et typée).
@@ -1437,7 +1434,7 @@ planifiés en « Étape 6 » du plan d'exécution J4 (§6). Deux points d'attent
 - Contrepartie assumée : une zone qui mélange plusieurs ordres géométriques
   (`Tri3`+`Quad8`, `Tri6`+`Tri9`, …) est refusée par `ArgumentError` ; les codes
   hors liste le sont aussi. Changement de comportement à documenter dans
-  `docs/reader-coverage.md` (J8).
+  `docs/src/reader-coverage.md` (J8).
 - Test : `test/test_reader_mixed.jl`, testset « Geometric order of selected
   cells » (éltypes attendus, refus des mélanges dans les deux sens, refus via
   `read_tree_dim(...; geometric_order = Val(2))`).
@@ -1514,7 +1511,7 @@ Limites assumées et suites possibles :
   découpage d'union ; aucun cas JuliaC ne le couvre (les trois cas de J4 sont
   2D), pas plus que `_build_faces!` dans la même situation ;
 - la restriction d'ordre géométrique (§11.12) reste à documenter dans
-  `docs/reader-coverage.md` (J8).
+  `docs/src/reader-coverage.md` (J8).
 
 ### 11.15 J5 : writer `--trim=safe` (18/12/2026)
 
@@ -1705,3 +1702,12 @@ Mesures finales (Julia 1.13.4, Windows) :
   fichiers en **165 lignes identiques**.
 - Sans le correctif Bcube : 84 erreurs (écriture) et 78 erreurs (ajout, dont les
   22 du chemin d'ajout propres à J7, désormais corrigées).
+
+
+Vérification après le correctif amont (Linux, Julia 1.13.4, JuliaC 0.3.12,
+Bcube `d452b4e`, un seul thread) :
+
+- `write_rectangle` compile, puis les 28 lignes de sortie et les 152 lignes
+  de l'arbre CGNS correspondent entre Julia et le binaire.
+- `append_rectangle` compile, puis les 56 lignes de sortie et les 165 lignes
+  de l'arbre CGNS correspondent entre Julia et le binaire.

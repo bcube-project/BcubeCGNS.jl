@@ -2,3 +2,4 @@ Manifest.toml
 tmp
 .vscode
 venv
+/docs/build/
