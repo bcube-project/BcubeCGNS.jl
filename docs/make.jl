@@ -17,6 +17,7 @@ makedocs(;
             "Reader support" => "reader-coverage.md",
             "Eclipps conventions" => "eclipps-conventions.md",
             "JuliaC" => "juliac.md",
+            "WebAssembly" => "wasm.md",
         ],
         "API reference" => "api.md",
     ],

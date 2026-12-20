@@ -3,3 +3,4 @@ tmp
 .vscode
 venv
 /docs/build/
+/test/wasm/node_modules/

@@ -10,6 +10,7 @@ SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 UnPack = "3a884ed6-31ef-47d7-9d2a-63182c4928ed"
 
 [weakdeps]
+WasmCodegen = "5b0f1d7e-3c2a-4e8b-9a61-7d2f4c8e1a93"
 HDF5 = "f67ccb44-e63f-5c2f-98bd-6dc0ccc4ba2f"
 JLD2 = "033835bb-8acc-5ee8-8aae-3f567f8a3819"
 StaticHDF5 = "391cb0f8-ad7e-4019-b821-cbf923e2cb8f"
@@ -19,6 +20,7 @@ StaticHDF5 = "391cb0f8-ad7e-4019-b821-cbf923e2cb8f"
 Bcube = {rev = "d452b4eb517b7879771919e797b029e7e1a7084e", url = "https://github.com/bcube-project/Bcube.jl"}
 
 [extensions]
+BcubeCGNSWasmExt = "WasmCodegen"
 BcubeCGNSHDF5Ext = "HDF5"
 BcubeCGNSJLD2Ext = "JLD2"
 BcubeCGNSStaticHDF5Ext = "StaticHDF5"
