@@ -22,8 +22,8 @@ try {
       },
     }),
   });
-  const { instance } = await instantiate(await readFile(join(output, "check_mesh.wasm")), { imports });
-  assert.equal(instance.exports.check_mesh(), 2);
+  const { instance } = await instantiate(await readFile(join(output, "check_two_quads.wasm")), { imports });
+  assert.equal(instance.exports.check_two_quads(), 0);
 } finally {
   await rm(directory, { recursive: true, force: true });
 }

@@ -93,6 +93,17 @@ function read_file_dim(handler, filepath::String, ::Val{D}; kwargs...) where {D}
 end
 
 """
+    read_mesh_dim(handler, filepath, ::Val{D}; kwargs...) -> Bcube.Mesh
+
+Read a single-zone CGNS file and return its mesh. Accept the geometry and
+timestep options of `read_file_dim`. Skip solution and reference-state decoding.
+"""
+function read_mesh_dim(handler, filepath::String, dimension::Val; kwargs...)
+    tree = read_cgns_tree(handler, filepath)
+    return _read_tree_dim(Val(true), tree, dimension; kwargs...)
+end
+
+"""
     read_tree(
         tree;
         domains = String[],
@@ -143,7 +154,12 @@ Read one CGNS base/zone of effective topological dimension `D` into
 override). The optional `geometric_order = Val(O)` checks the cell order
 and specializes mesh construction on it. Otherwise the order is detected.
 """
-function read_tree_dim(
+function read_tree_dim(tree, dimension::Val; kwargs...)
+    return _read_tree_dim(Val(false), tree, dimension; kwargs...)
+end
+
+function _read_tree_dim(
+    ::Val{mesh_only},
     tree,
     ::Val{D};
     domains = String[],
@@ -154,14 +170,14 @@ function read_tree_dim(
     timestep = nothing,
     geometric_order::Union{Nothing, Val} = nothing,
     kwargs...,
-) where {D}
+) where {mesh_only, D}
     isempty(domains) || throw(ArgumentError("Reading selected domains is not supported"))
 
     # Read (unique) CGNS base
     cgnsBase = get_cgns_base(tree)
 
     # Reference state
-    refState = read_ref_state(cgnsBase)
+    refState = mesh_only ? nothing : read_ref_state(cgnsBase)
 
     # Read base dimensions (topo and space)
     dims = get_ints(cgnsBase)
@@ -182,7 +198,7 @@ function read_tree_dim(
     # Read zone
     zoneCGNS = read_zone(
         zone,
-        varnames,
+        mesh_only ? nothing : varnames,
         D,
         spacedim,
         verbose;
@@ -191,6 +207,7 @@ function read_tree_dim(
     )
 
     mesh = cgns_mesh_to_bcube_mesh(zoneCGNS, Val(D), geometric_order)
+    mesh_only && return mesh
 
     # Build Bcube MeshCellData & MeshPointData
     if !isnothing(varnames)
