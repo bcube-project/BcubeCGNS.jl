@@ -52,3 +52,10 @@ The full mesh check is currently blocked with the tested WasmCodegen checkout.
 The module compiles, but execution raises
 `typeof of a tuple whose concrete type the module does not have` before
 returning the mesh.
+
+A split probe verified that `BcubeCGNS.read_cgns_tree` returns the CGNS tree.
+The failure occurs in `read_tree_dim` when constructing its final
+`(; mesh, data, refState)` result. For this fixture, setting `spacedim = 2`
+does not prevent the error. A separate result constructor specialized on
+its argument types exposed an unresolved dynamic dispatch at the same site
+during compilation.
