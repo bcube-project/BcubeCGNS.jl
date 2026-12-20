@@ -46,13 +46,13 @@ function get_floats(node)
         return value
     elseif value isa Matrix{Float64}
         return vec(value)
-    elseif value isa Array{Float64,3}
+    elseif value isa Array{Float64, 3}
         return vec(value)
     elseif value isa Vector{Float32}
         return Float64.(value)
     elseif value isa Matrix{Float32}
         return Float64.(vec(value))
-    elseif value isa Array{Float32,3}
+    elseif value isa Array{Float32, 3}
         return Float64.(vec(value))
     end
     _value_error(node, "a floating-point array")
@@ -224,7 +224,6 @@ function value_plain(node)
     )
 end
 
-
 """
     get_string_matrix(node) -> Matrix{String}
 
@@ -302,7 +301,7 @@ function value_length(node)
         return length(value)
     elseif value isa Matrix{String}
         return length(value)
-    elseif value isa Array{Float64,3}
+    elseif value isa Array{Float64, 3}
         return length(value)
     end
     _value_error(node, "an array")
@@ -338,7 +337,7 @@ function value_first(node)
         return value[1]
     elseif value isa Matrix{String}
         return value[1]
-    elseif value isa Array{Float64,3}
+    elseif value isa Array{Float64, 3}
         return value[1]
     end
     _value_error(node, "an array")

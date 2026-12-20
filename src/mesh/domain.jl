@@ -32,8 +32,9 @@ Construct a subdomain from selected entries of an Elements_t section.
 `l2g` is the local (in the subdomain) to global (in the mesh-cell-numbering, or mesh-face-numbering) correspondance
 """
 function CGNSSubDomain(eltNode::CGNSNode, selection, l2g)
-    get_label(eltNode) == Elements_t ||
-        error("CGNSSubDomain expects an Elements_t node, got $(get_label_as_string(eltNode))")
+    get_label(eltNode) == Elements_t || error(
+        "CGNSSubDomain expects an Elements_t node, got $(get_label_as_string(eltNode))",
+    )
     # Get cell type and number of nodes per element
     CT = CGNS_ENTITY_TO_BCUBE_ENTITY[first(BcubeCGNS.CGNS.get_value(eltNode))]
     ctype = CT()
