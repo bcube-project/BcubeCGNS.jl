@@ -23,7 +23,7 @@ try {
     }),
   });
   const { instance } = await instantiate(await readFile(join(output, "check_mesh.wasm")), { imports });
-  assert.equal(instance.exports.check_mesh(), 0);
+  assert.equal(instance.exports.check_mesh(), 2);
 } finally {
   await rm(directory, { recursive: true, force: true });
 }

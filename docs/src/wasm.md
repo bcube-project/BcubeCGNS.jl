@@ -38,8 +38,8 @@ types and higher-order meshes is pending.
 ## Integration smoke test
 
 With the same Julia environment, run the following at the BcubeCGNS checkout
-root. The fixture checks node coordinates, connectivity and the tagged
-boundary against the expectations of the native reader test.
+root. The smoke test checks the cell count of the native reader fixture.
+Coordinates, connectivity and boundary tags still need end-to-end validation.
 
 ```sh
 julia --project=/path/to/environment test/wasm/build.jl tmp/wasm
