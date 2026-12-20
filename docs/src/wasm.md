@@ -59,3 +59,9 @@ The failure occurs in `read_tree_dim` when constructing its final
 does not prevent the error. A separate result constructor specialized on
 its argument types exposed an unresolved dynamic dispatch at the same site
 during compilation.
+
+A follow-up diagnostic specialized the result within each space-dimension
+branch and fixed `data` and `refState` to `nothing` for `two-quads.cgns`.
+That variant built a Bcube mesh with two cells in Node.js and Chromium. It
+used the existing CGNS decoder and Bcube constructor. The restriction was
+specific to the probe. The public reader still returns the complete result.
