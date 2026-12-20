@@ -5,11 +5,23 @@ authors = ["Maxime Bouyges <maxime.bouyges@gmail.com>"]
 
 [deps]
 Bcube = "cf06320b-b7f3-4748-8003-81a6b6979792"
-HDF5 = "f67ccb44-e63f-5c2f-98bd-6dc0ccc4ba2f"
-JLD2 = "033835bb-8acc-5ee8-8aae-3f567f8a3819"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 UnPack = "3a884ed6-31ef-47d7-9d2a-63182c4928ed"
+
+[weakdeps]
+HDF5 = "f67ccb44-e63f-5c2f-98bd-6dc0ccc4ba2f"
+JLD2 = "033835bb-8acc-5ee8-8aae-3f567f8a3819"
+StaticHDF5 = "391cb0f8-ad7e-4019-b821-cbf923e2cb8f"
+
+[sources]
+# Bcube revision validated with the CGNS suite and JuliaC.
+Bcube = {rev = "d452b4eb517b7879771919e797b029e7e1a7084e", url = "https://github.com/bcube-project/Bcube.jl"}
+
+[extensions]
+BcubeCGNSHDF5Ext = "HDF5"
+BcubeCGNSJLD2Ext = "JLD2"
+BcubeCGNSStaticHDF5Ext = "StaticHDF5"
 
 [compat]
 Bcube = "0.3.2, 0.4, 0.5"
@@ -17,5 +29,6 @@ HDF5 = "0.17"
 JLD2 = "0.5"
 LinearAlgebra = "1.8"
 SparseArrays = "1.8"
+StaticHDF5 = "0.1"
 UnPack = "1.0.2"
 julia = "1.8"

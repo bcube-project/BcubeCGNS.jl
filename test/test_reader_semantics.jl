@@ -339,8 +339,8 @@ end
     mesh = BcubeCGNS.read_tree(tree).mesh
     f2n = Bcube.connectivities_indices(mesh, :f2n)
     f2bc = Bcube.connectivities_indices(mesh, :f2bc)
-    expected = Dict(:Selected => [[1, 2], [3, 6]], :Top => [[4, 5]])
-    @test all(enumerate(keys(Bcube.boundary_faces(mesh)))) do (tag, name)
+    expected = Dict("Selected" => [[1, 2], [3, 6]], "Top" => [[4, 5]])
+    @test all(enumerate(Bcube.boundary_names(mesh))) do (tag, name)
         faces = Bcube.boundary_faces(mesh, name)
         sort([sort(collect(f2n[f])) for f in faces]) == expected[name] && all(f -> collect(f2bc[f]) == [tag], faces)
     end
@@ -442,6 +442,6 @@ end
     # The left edge is selected in reverse file order. Membership is unchanged,
     # but reporting must preserve first occurrence instead of sorting node IDs.
     mesh = BcubeCGNS.read_tree(reader_bc_tree("Vertex", [4, 1, 4])).mesh
-    @test Bcube.boundary_nodes(mesh, :Selected) == [4, 1]
+    @test Bcube.boundary_nodes(mesh, "Selected") == [4, 1]
     @test reader_selected_faces(reader_bc_tree("Vertex", [4, 1, 4])) == [[1, 4]]
 end

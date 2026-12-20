@@ -4,6 +4,10 @@ The six original CGNS assets are retained baseline regressions. Their Git LFS
 pointers record their content hashes; this work does not establish new
 redistribution provenance for those pre-existing assets.
 
+The [JuliaC suite](../../docs/src/juliac.md) reuses the LFS fixtures for
+its read and Eclipps cases. The write and append cases generate their input
+mesh in Julia and compare the resulting CGNS trees in temporary files.
+
 ## two-quads.cgns
 
 New synthetic fixture generated locally using ONERA Maia 1.10, revision
@@ -190,7 +194,7 @@ attributes and literal payloads, independently of the package mesh writer.
 Existing NACA/RG Eclipps assets remain broad compatibility regressions.
 The Montreuil et al. paper is a convention reference only and is not a test
 dependency. See the
-[paper audit and convention limits](../../docs/eclipps-conventions.md).
+[paper audit and convention limits](../../docs/src/eclipps-conventions.md).
 
 ## Adding or regenerating fixtures
 

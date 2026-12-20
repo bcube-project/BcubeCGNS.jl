@@ -53,6 +53,37 @@ function mixed_records(conn; offsets = nothing)
         end,
     )
 end
+@testset "Geometric order of selected cells" begin
+    # CGNS codes 5/7 are linear, while 6/8/9 are quadratic.
+    linear = BcubeCGNS.cgns_cell_entities([5, 7], Val(2), nothing)
+    quadratic = BcubeCGNS.cgns_cell_entities([6, 8, 9], Val(2), nothing)
+    @test eltype(linear) == Union{Bcube.Tri3_t, Bcube.Quad4_t}
+    @test eltype(quadratic) == Union{Bcube.Tri6_t, Bcube.Quad8_t, Bcube.Quad9_t}
+    @test_throws ArgumentError BcubeCGNS.cgns_cell_entities([5, 6], Val(2), nothing)
+    @test_throws ArgumentError BcubeCGNS.cgns_cell_entities([6, 5], Val(2), nothing)
+    @test_throws ArgumentError BcubeCGNS.read_tree_dim(
+        mixed_fixture(),
+        Val(2);
+        geometric_order = Val(2),
+    )
+end
+@testset "Non-conforming faces" begin
+    # Three triangles sharing edge {1,2} (cells 1-2 are a conforming pair, the
+    # third makes the edge non-manifold). Bcube keys faces by node set and `f2c`
+    # holds two cells, so without the check the third cell would silently
+    # overwrite a neighbour. Node lists are one-based cell connectivities.
+    triangles = [Bcube.Tri3_t(), Bcube.Tri3_t(), Bcube.Tri3_t()]
+    nodes = [[1, 2, 3], [2, 1, 4], [1, 2, 5]]
+    @test isnothing(BcubeCGNS.check_conforming_faces(triangles[1:2], nodes[1:2]))
+    err = try
+        BcubeCGNS.check_conforming_faces(triangles, nodes)
+    catch exception
+        exception
+    end
+    @test err isa ErrorException
+    @test occursin("non-conforming zone", err.msg)
+    @test occursin("shared by at least 3 cells", err.msg)
+end
 @testset "MIXED topology, fields and boundaries" begin
     result = read_file(joinpath(assets_path, "mixed-quads-tris.cgns"); varnames = "*")
     mesh = result.mesh

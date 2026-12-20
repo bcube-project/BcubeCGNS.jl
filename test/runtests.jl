@@ -1,5 +1,9 @@
 using Test
 using Bcube, BcubeCGNS, BcubeVTK
+# Load the HDF5 backend explicitly: BcubeCGNS no longer depends on HDF5, so the
+# `BcubeCGNSHDF5Ext` extension is triggered by `using HDF5` here. The literal
+# ECLIPPS fixture helper also serializes directly with `HDF5.h5open`.
+using HDF5
 using SHA
 using DelimitedFiles
 

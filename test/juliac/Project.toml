@@ -1,0 +1,24 @@
+[deps]
+Bcube = "cf06320b-b7f3-4748-8003-81a6b6979792"
+BcubeCGNS = "a9bead8e-c4b5-4f51-8a4e-84805ae90250"
+# Pinned transitive JLLs (see [compat]): the newest `XML2_jll`/`Libiconv_jll`
+# releases are built with `LazyJLLWrappers`, whose `Libdl.dlopen(::LazyLibrary)`
+# path is not trim-safe with JuliaC 0.3.12 on Julia 1.13.x (`--trim=safe`
+# reports unresolved calls). They enter through
+# `StaticHDF5 -> HDF5_jll -> MPICH_jll -> Hwloc_jll -> XML2_jll -> Libiconv_jll`.
+# Declaring them here also pins the whole `HDF5_jll` stack for the compiled
+# cases, so CI resolves the same versions as the local runs.
+Libiconv_jll = "94ce4f54-9a6c-5748-9c1c-f9c7231a4531"
+StaticHDF5 = "391cb0f8-ad7e-4019-b821-cbf923e2cb8f"
+XML2_jll = "02c8fc9c-b97f-50b9-bbe4-9be30ff0a78a"
+
+[sources]
+# Match the Bcube revision in the package and StaticHDF5 test projects.
+# The path dependency makes the compiled cases use this BcubeCGNS checkout.
+BcubeCGNS = {path = "../.."}
+StaticHDF5 = {rev = "main", url = "https://github.com/gbaraldi/StaticHDF5.jl"}
+Bcube = {rev = "d452b4eb517b7879771919e797b029e7e1a7084e", url = "https://github.com/bcube-project/Bcube.jl"}
+
+[compat]
+Libiconv_jll = "< 1.18.1"
+XML2_jll = "< 2.15"

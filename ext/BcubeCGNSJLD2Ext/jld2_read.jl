@@ -1,3 +1,14 @@
+"""
+    Bcube.read_file(::CGNSJLD2IoHandler, filepath; domains, varnames, topodim, spacedim, verbose)
+
+Read a single-zone CGNS tree stored in a native JLD2 file (plan decision #17).
+
+This is the legacy JLD2 reader, kept outside the main test suite: it returns
+`(; mesh, data)` (no reference state and no timestep selection) and only
+supports one `CGNSBase_t` with one unstructured `Zone_t`. Domain selection is
+not supported. `varnames` is handed to `jld2_read_zone` (`nothing` means "no
+flow solution", `"*"` means "all variables").
+"""
 function Bcube.read_file(
     ::CGNSJLD2IoHandler,
     filepath::String;
@@ -8,9 +19,6 @@ function Bcube.read_file(
     verbose = false,
 )
     @assert length(domains) == 0 "Reading only some domains is not supported yet (but easy to implement)"
-
-    # Preliminary check
-    @assert length(domainNames) == 0 "domainNames arg is not supported for now, leave it empty"
 
     # Open the file
     f = jldopen(filepath, "r")
@@ -63,7 +71,7 @@ end
 """
     jld2_cgns_mesh_to_bcube_mesh(zoneCGNS)
 
-Convert CGNS Zone information into a Bcube `Mesh`.
+Build a Bcube `Mesh` from a decoded JLD2 zone (see `jld2_read_zone`).
 """
 function jld2_cgns_mesh_to_bcube_mesh(zoneCGNS)
     nodes = [Bcube.Node(zoneCGNS.coords[i, :]) for i in 1:size(zoneCGNS.coords, 1)]
@@ -72,10 +80,15 @@ function jld2_cgns_mesh_to_bcube_mesh(zoneCGNS)
     c2n = Int.(zoneCGNS.c2n)
     c2t = map(cgns_entity_to_bcube_entity, zoneCGNS.c2t)
     c2nnodes = map(nnodes, c2t)
-    bc_names = Dict(i => bc.bcname for (i, bc) in enumerate(zoneCGNS.bcs))
-    bc_nodes = Dict(i => Int.(bc.bcnodes) for (i, bc) in enumerate(zoneCGNS.bcs))
+    # Name-keyed groups: same non-deprecated `Mesh` entry point as the core
+    # decoder (docs/juliac-plan.md, J3).
+    bc_nodes = Dict{String, Vector{Int}}(
+        name => unique(
+            Int[v for bc in zoneCGNS.bcs if bc.bcname == name for v in bc.bcnodes],
+        ) for name in unique(bc.bcname for bc in zoneCGNS.bcs)
+    )
 
-    return Bcube.Mesh(nodes, c2t, Bcube.Connectivity(c2nnodes, c2n); bc_names, bc_nodes)
+    return Bcube.Mesh(nodes, c2t, Bcube.Connectivity(c2nnodes, c2n); bc_nodes)
 end
 
 """
@@ -119,7 +132,7 @@ end
 Read a CGNS Zone node.
 
 Return a NamedTuple with node coordinates, cell-to-type connectivity (type is a integer),
-cell-to-node connectivity, boundaries (see `read_zoneBC`), and a dictionnary of flow solutions (see `read_solutions`)
+cell-to-node connectivity, boundaries (see `jld2_read_zoneBC`), and a dictionnary of flow solutions (see `jld2_read_solutions`)
 
 -> (; coords, c2t, c2n, bcs, fSols)
 """
@@ -169,9 +182,12 @@ end
 """
     jld2_read_zoneBC(zone, elts, verbose)
 
-Read the "ZoneBC_t" node to build bnd connectivities.
+Read a zone's `"ZoneBC_t"` child and decode every `BC_t` node in it.
 
-See `read_bc` for more information of what is returned.
+`elts` is the list returned by `jld2_read_connectivity` for the zone (used to
+translate element ranges of `CellCenter`/`FaceCenter` BCs to node lists). The
+result is a vector of `(; bcname, bcnodes, bcdim)` named tuples (see
+`jld2_read_BC`).
 """
 function jld2_read_zoneBC(zone, elts, verbose)
     zoneBC = jld2_get_child(zone; type = "ZoneBC_t")
@@ -183,10 +199,13 @@ end
 """
     jld2_read_BC(bc, elts, verbose)
 
-Read a BC node.
+Read one `BC_t` node and return `(; bcname, bcnodes, bcdim)`.
 
-Return a named Tuple (bcname, bcnodes, bcdim) where bcnodes is an array of the nodes
-belonging to this BC.
+`bcname` is the `FamilyName_t` value when present, else the BC group name.
+`bcnodes` is the sorted, de-duplicated list of nodes on the boundary, built from
+an `IndexRange_t`/`IndexArray_t` (element or point indices) through the zone
+connectivities `elts`. `bcdim` is the boundary topological dimension, or `-1`
+when it cannot be inferred (vertex-located BCs).
 """
 function jld2_read_BC(bc, elts, verbose)
     # BC name
@@ -332,7 +351,10 @@ end
 """
     jld2_read_solutions(zone, varnames, verbose)
 
-Read all the flow solutions in the Zone, filtering data arrays whose name is not in the `varnames` list
+Read all the flow solutions in the Zone, filtering data arrays whose name is not in the `varnames` list.
+
+Each `FlowSolution_t` child becomes one entry of the returned dictionary, keyed
+by its group name (see `jld2_read_solution`).
 
 # TODO : check if all varnames have been found
 """

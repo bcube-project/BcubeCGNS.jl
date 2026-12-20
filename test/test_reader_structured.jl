@@ -258,17 +258,17 @@ end
 
         mesh = BcubeCGNS.read_tree(shared_family_tree(structured, explicit)).mesh
         f2n = Bcube.connectivities_indices(mesh, :f2n)
-        @test Set(Bcube.boundary_names(mesh)) == Set([:Wall])
+        @test Set(Bcube.boundary_names(mesh)) == Set(["Wall"])
         @test sort([sort(collect(f2n[f])) for f in Bcube.boundary_faces(mesh, "Wall")]) == [[1, 2], [3, 6]]
-        @test sort(collect(mesh.bc_nodes.Wall)) == [1, 2, 3, 6]
+        @test sort(collect(Bcube.boundary_nodes(mesh, "Wall"))) == [1, 2, 3, 6]
         f2bc = Bcube.connectivities_indices(mesh, :f2bc)
         @test [f for f in 1:length(f2bc) if !isempty(f2bc[f])] == Bcube.boundary_faces(mesh, "Wall")
     end
-    # Across different output names, preserve precedence in Bcube's named-tuple
+    # Across different output names, preserve precedence in Bcube's boundary
     # order: the first output boundary owns a shared face, never both names.
     mesh = BcubeCGNS.read_tree(shared_family_tree(false, false; overlap = true)).mesh
     f2n = Bcube.connectivities_indices(mesh, :f2n)
-    names = collect(keys(mesh.bc_nodes))
+    names = collect(Bcube.boundary_names(mesh))
     owner = first(names)
     @test all(
         name ->

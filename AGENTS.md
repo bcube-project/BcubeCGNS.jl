@@ -23,5 +23,5 @@ with relevant validation.
 Preserve accepted Julia-dependent VTK checksum references. Investigate output
 differences before updating hashes; do not replace them merely to make tests pass.
 See `test/assets/README.md` for fixture provenance and regeneration recipes,
-`docs/reader-coverage.md` for reader support, and
-`docs/eclipps-conventions.md` for ECLIPPS conventions.
+`docs/src/reader-coverage.md` for reader support, and
+`docs/src/eclipps-conventions.md` for ECLIPPS conventions.
