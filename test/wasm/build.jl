@@ -3,7 +3,7 @@ using Bcube, BcubeCGNS, WasmCodegen
 const HANDLER = Base.get_extension(BcubeCGNS, :BcubeCGNSWasmExt).WASM_HDF5_HANDLER
 
 function check_two_quads()
-    mesh = BcubeCGNS.read_mesh_dim(HANDLER, "/mesh.cgns", Val(2); geometric_order = Val(1))
+    mesh = Bcube.read_mesh(HANDLER, "/mesh.cgns", Val(2); geometric_order = Val(1))
     mesh isa Bcube.Mesh{2, 2} || return Int32(1)
     Bcube.nnodes(mesh) == 6 && Bcube.ncells(mesh) == 2 || return Int32(1)
     points = ((0.0, 0.0), (1.0, 0.0), (3.0, 0.0), (0.0, 2.0), (1.0, 2.0), (3.0, 2.0))

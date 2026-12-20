@@ -93,14 +93,24 @@ function read_file_dim(handler, filepath::String, ::Val{D}; kwargs...) where {D}
 end
 
 """
-    read_mesh_dim(handler, filepath, ::Val{D}; kwargs...) -> Bcube.Mesh
+    Bcube.read_mesh(handler::AbstractCGNSIoHandler, filepath, ::Val{D}; kwargs...)
 
-Read a single-zone CGNS file and return its mesh. Accept the geometry and
-timestep options of `read_file_dim`. Skip solution and reference-state decoding.
+Read the mesh of a single-zone CGNS file with effective topological dimension
+`D`. Accept the geometry and timestep options of `read_file_dim`.
 """
-function read_mesh_dim(handler, filepath::String, dimension::Val; kwargs...)
-    tree = read_cgns_tree(handler, filepath)
-    return _read_tree_dim(Val(true), tree, dimension; kwargs...)
+function Bcube.read_mesh(
+    handler::AbstractCGNSIoHandler,
+    filepath::String,
+    dimension::Val;
+    domains = String[],
+    geometric_order::Union{Nothing, Val} = nothing,
+    varnames = nothing,
+    kwargs...,
+)
+    isempty(domains) || throw(ArgumentError("Reading selected domains is not supported"))
+    base = get_cgns_base(read_cgns_tree(handler, filepath))
+    zone = read_zone_dim(base, dimension; kwargs...)
+    return cgns_mesh_to_bcube_mesh(zone, dimension, geometric_order)
 end
 
 """
@@ -154,31 +164,34 @@ Read one CGNS base/zone of effective topological dimension `D` into
 override). The optional `geometric_order = Val(O)` checks the cell order
 and specializes mesh construction on it. Otherwise the order is detected.
 """
-function read_tree_dim(tree, dimension::Val; kwargs...)
-    return _read_tree_dim(Val(false), tree, dimension; kwargs...)
+function read_tree_dim(
+    tree,
+    dimension::Val;
+    domains = String[],
+    varnames = nothing,
+    geometric_order::Union{Nothing, Val} = nothing,
+    kwargs...,
+)
+    isempty(domains) || throw(ArgumentError("Reading selected domains is not supported"))
+
+    base = get_cgns_base(tree)
+    refState = read_ref_state(base)
+    zoneCGNS = read_zone_dim(base, dimension; varnames, kwargs...)
+    mesh = cgns_mesh_to_bcube_mesh(zoneCGNS, dimension, geometric_order)
+    data = isnothing(varnames) ? nothing : flow_solutions_to_bcube_data(zoneCGNS.fSols)
+    return (; mesh, data, refState)
 end
 
-function _read_tree_dim(
-    ::Val{mesh_only},
-    tree,
+function read_zone_dim(
+    cgnsBase,
     ::Val{D};
-    domains = String[],
     varnames = nothing,
     topodim = 0,
     spacedim = 0,
     verbose = false,
     timestep = nothing,
-    geometric_order::Union{Nothing, Val} = nothing,
     kwargs...,
-) where {mesh_only, D}
-    isempty(domains) || throw(ArgumentError("Reading selected domains is not supported"))
-
-    # Read (unique) CGNS base
-    cgnsBase = get_cgns_base(tree)
-
-    # Reference state
-    refState = mesh_only ? nothing : read_ref_state(cgnsBase)
-
+) where {D}
     # Read base dimensions (topo and space)
     dims = get_ints(cgnsBase)
     dim = topodim > 0 ? topodim : dims[1]
@@ -195,28 +208,15 @@ function _read_tree_dim(
     end
     zone = select_timestep(cgnsBase, first(zones), timestep)
 
-    # Read zone
-    zoneCGNS = read_zone(
+    return read_zone(
         zone,
-        mesh_only ? nothing : varnames,
+        varnames,
         D,
         spacedim,
         verbose;
         validate_cell_count = D == dims[1],
         zone_dim = dims[1],
     )
-
-    mesh = cgns_mesh_to_bcube_mesh(zoneCGNS, Val(D), geometric_order)
-    mesh_only && return mesh
-
-    # Build Bcube MeshCellData & MeshPointData
-    if !isnothing(varnames)
-        data = flow_solutions_to_bcube_data(zoneCGNS.fSols)
-    else
-        data = nothing
-    end
-
-    return (; mesh, data, refState)
 end
 
 """

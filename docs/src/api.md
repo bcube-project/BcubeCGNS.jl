@@ -22,6 +22,6 @@ See the [JuliaC guide](juliac.md) for backend selection and regression cases.
 
 ```@docs
 BcubeCGNS.read_file_dim
-BcubeCGNS.read_mesh_dim
+Bcube.read_mesh(::BcubeCGNS.CGNS.AbstractCGNSIoHandler, ::String, ::Val)
 BcubeCGNS.extract_surf_from_eclipps_dim
 ```

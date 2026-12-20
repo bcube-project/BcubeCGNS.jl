@@ -13,7 +13,7 @@ using Bcube, BcubeCGNS, WasmCodegen
 const HANDLER = Base.get_extension(BcubeCGNS, :BcubeCGNSWasmExt).WASM_HDF5_HANDLER
 
 function cell_count()
-    mesh = BcubeCGNS.read_mesh_dim(
+    mesh = Bcube.read_mesh(
         HANDLER, "/mesh.cgns", Val(2); geometric_order = Val(1)
     )
     return Int32(Bcube.ncells(mesh))
@@ -48,7 +48,7 @@ node test/wasm/check.mjs tmp/wasm
 
 With Node.js 24, pass `--experimental-wasm-exnref` to Node.
 
-`read_mesh_dim` returns the Bcube mesh directly. The full `read_file_dim` result
+`Bcube.read_mesh(handler, filepath, Val(D))` returns the Bcube mesh directly. The full `read_file_dim` result
 still triggers a WasmCodegen limit for this fixture when constructing
 `(; mesh, data, refState)`. The native API remains available for applications
 that require the additional fields.
